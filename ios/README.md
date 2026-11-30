@@ -5,12 +5,21 @@ entry) built for iOS / iPadOS 16 or later on arm64 devices and the Apple
 silicon simulator. `ios/source` only replaces what is specific to the system:
 the folders, the screen refresh rate, and the notices below.
 
-**A game controller is required.** There are no touch controls. Xbox,
-PlayStation (DualShock 4, DualSense), Switch Pro and MFi controllers work.
-Until one is connected the game shows "Connect a game controller" and waits.
-If the controller disconnects during play, the game stops on that notice and
-picks up where it was once a controller is back. A hardware keyboard (iPad)
-keeps the Mac key bindings but does not count as a controller.
+**Touch controls** are shown while no game controller is connected; Xbox,
+PlayStation (DualShock 4, DualSense), Switch Pro and MFi controllers work too
+and hide them. In a race: steering arrows (left), brake and gas pedals
+(right; both at once for drifts), gear down / up above the brake, change view
+(bottom left) and pause (top right). They are opaque during the countdown and
+turn translucent after GO. Everywhere else (menus, pause menu, endings): a
+joystick on the left moves the cursor (held: repeats) and the face buttons sit
+in a diamond on the right (Triangle top, Circle right, Square left, Cross
+bottom), with a small R2 above it (change class, original BGM, reverse); a
+swipe elsewhere is a D-pad press and a tap is Cross (the prompts show
+PlayStation art, when the game folder has it).
+`OR2_IOS_TOUCH=0` turns touch off: the game then waits on "Connect a game
+controller" until one is connected (and if it disconnects mid-play). A
+hardware keyboard (iPad) keeps the Mac key bindings but does not count as a
+controller.
 
 ## Install the game files
 
@@ -105,9 +114,11 @@ enough):
     mkdir -p "$docs" && ln -sfn "$PWD/../Outrun2006 Coast 2 Coast" "$docs/Game"
     xcrun simctl launch booted org.outrun.ios
 
-The simulator passes the Mac's game controllers through. Without one,
-`SIMCTL_CHILD_OR2_IOS_ALLOW_NO_CONTROLLER=1 xcrun simctl launch ...` skips
-the controller check (for testing only).
+The simulator passes the Mac's game controllers through (and always has a
+virtual one, which hides the touch controls):
+`SIMCTL_CHILD_OR2_IOS_TOUCH=2 xcrun simctl launch ...` shows them anyway.
+With `OR2_IOS_TOUCH=0`, `SIMCTL_CHILD_OR2_IOS_ALLOW_NO_CONTROLLER=1` skips the
+controller check (for testing only).
 
 ### Device
 

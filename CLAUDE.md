@@ -54,8 +54,20 @@ Reuses the Mac game: `mac/source/main.cpp`, `renderer.cpp`, `metal_d3d9.mm`,
 - `ios/source/ios_scene.mm`: **UIScene life cycle** (required by the iOS 27
   SDK, or iOS kills the app at launch). SDL2 predates scenes, so each SDL
   window is moved into the app's window scene.
-- `ios/source/platform_api.cpp`: pad input. A game controller is
-  **required**; the game holds (frozen frame, notice) while none is connected.
+- `ios/source/platform_api.cpp`: pad input, plus the **touch controls**
+  (`touch_controls.cpp`, 2026-11-30, checked in the simulator, **not yet confirmed by the user on
+  a device**) while no controller is connected: SDL finger state polled each pad sample into the
+  `PadSample` (race layout in modes 13 / 16: arrows, pedals, gears, view, pause; opaque while
+  START's countdown runs, fading over 30 ticks after GO = race clock `7D39DC` > 0; hidden over
+  START's loading picture, `set_start_loading_visible`. Elsewhere: a joystick (left) as the
+  D-pad with held repeat, face buttons as a diamond (right; the user asked for it, 2026-11-30: a ring button
+  bottom-left was taken for a stick) with a small R2 above it, swipe elsewhere = D-pad, tap =
+  Cross). Drawn with SDL in output pixels just before
+  `SDL_RenderPresent` (`sdl_backend.cpp`), so over the letterbox too, inside the safe area
+  (`touch_safe_area.mm`). `OR2_IOS_TOUCH=0` restores the controller requirement (the game holds
+  with a notice while none is connected); `=2` shows them with a controller (the simulator always
+  has a virtual one). `[touch]` lines under `OR2_TRACE`. Defined by `OR2_IOS_TOUCH` (OutRunIOS
+  only, not visionOS).
 - `ios/source/display_rate.mm`: screen max FPS (120 on ProMotion).
 - `ios/Info.plist.in`: landscape, full screen, file sharing, scene manifest,
   controller keys.
@@ -1062,7 +1074,7 @@ a race. Don't chase them again unless the user reports one.
 
 ## Done in this fork (for context)
 
-- iOS / iPadOS port, including iOS 27 UIScene support and a required game controller.
+- iOS / iPadOS port, including iOS 27 UIScene support, game controllers and touch controls.
 - Controller button prompts (`src/platform/button_prompts.cpp`): the six keyboard-prompt
   sprite sheets are swapped by XXH32 for Xbox / PlayStation / Switch art from
   `<game>/textures/load/<Style>/` (downloaded by `tools/button_prompts/fetch.sh`, not in

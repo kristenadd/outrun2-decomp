@@ -1,6 +1,8 @@
 // iOS adaptation of mac/source/platform_api.cpp: the same SDL pad mapping,
-// with a game controller required (keyboards may add to it, never replace
-// it), and no frame submitted while the application is in the background.
+// with the touch controls (touch_controls.hpp) while no game controller is
+// connected (OR2_IOS_TOUCH=0: a controller is required; keyboards may add to
+// it, never replace it), and no frame submitted while the application is in
+// the background.
 #include <SDL.h>
 #include "platform_api.hpp"
 #include "platform/button_prompts.hpp"
@@ -15,6 +17,9 @@
 #include <algorithm>
 #ifdef OR2_VISIONOS
 #include "vision_gamepad.hpp"
+#endif
+#ifdef OR2_IOS_TOUCH
+#include "touch_controls.hpp"
 #endif
 namespace {
 bool initialized=false,running=true;
@@ -33,6 +38,13 @@ void read_pad(outrun::ps5::PadSample& p){
      outrun::platform::button_prompts_set_style(outrun::platform::button_prompts_style_for_sdl_type(type));}
 #else
     open_controller();
+#ifdef OR2_IOS_TOUCH
+    outrun::ios::touch::set_controller_connected(controller!=nullptr);
+    // Button prompts follow the connected controller; the touch controls use
+    // the PlayStation symbols (Cross, Circle, Square, Triangle), so its art.
+    if(outrun::ios::touch::active())outrun::platform::button_prompts_set_style(outrun::platform::ButtonPromptStyle::PlayStation);
+    else
+#endif
     // Button prompts follow the connected controller (keyboard art without one).
     outrun::platform::button_prompts_set_style(outrun::platform::button_prompts_style_for_sdl_type(controller?int(SDL_GameControllerGetType(controller)):-1));
     if(controller){
@@ -62,16 +74,23 @@ void read_pad(outrun::ps5::PadSample& p){
     if(keys[SDL_SCANCODE_LEFT])p.left_x=0;
     if(keys[SDL_SCANCODE_RIGHT])p.left_x=255;
     if(keys[SDL_SCANCODE_W])p.r2=255;if(keys[SDL_SCANCODE_S])p.l2=255;
+#ifdef OR2_IOS_TOUCH
+    outrun::ios::touch::sample(p);
+#endif
     if(p.l2>127)p.buttons|=L2;if(p.r2>127)p.buttons|=R2;
 }
 // Holds the game (the frame stays on screen, the game clock is stopped by
-// the wait) while it is in the background or has no controller.
+// the wait) while it is in the background or has no controller (and no
+// touch controls).
 void hold_while_unavailable(){
     for(;;){
         SDL_Event event;
         while(SDL_PollEvent(&event))if(event.type==SDL_QUIT)running=false;
         if(!running||outrun::ios::terminating()){running=false;return;}
         if(outrun::ios::in_background()){SDL_WaitEventTimeout(nullptr,250);continue;}
+#ifdef OR2_IOS_TOUCH
+        if(outrun::ios::touch::enabled())return;
+#endif
         if(outrun::ios::controller_connected())return;
         if(!outrun::ios::wait_for_controller(SDL_GetKeyboardFocus())){running=false;return;}
     }
@@ -80,7 +99,10 @@ void hold_while_unavailable(){
 bool application_initialize(std::string& error){
     if(!outrun::ios::sdl_ready()||SDL_InitSubSystem(SDL_INIT_AUDIO)<0){error=SDL_GetError();return false;}
     initialized=true;running=true;
-    // Controller-only: nothing starts before one is connected.
+    // Without touch controls, nothing starts before a controller is connected.
+#ifdef OR2_IOS_TOUCH
+    if(outrun::ios::touch::enabled())return true;
+#endif
     if(!outrun::ios::wait_for_controller()){error="closed before a game controller was connected";return false;}
     return true;
 }

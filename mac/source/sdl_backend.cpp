@@ -3,6 +3,9 @@
 #include <SDL.h>
 #include "sdl_backend.hpp"
 #include "platform/pc_dds.hpp"
+#ifdef OR2_IOS_TOUCH
+#include "touch_controls.hpp"
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -134,6 +137,14 @@ bool SdlDisplay::present(std::string& error){
         const bool ok=SDL_RenderReadPixels(renderer_,nullptr,surface->format->format,surface->pixels,surface->pitch)==0&&
             SDL_SaveBMP(surface,(std::string(dir)+name).c_str())==0;
         SDL_FreeSurface(surface);if(!ok){error=SDL_GetError();return false;}
+    }
+#endif
+#ifdef OR2_IOS_TOUCH
+    // The touch controls, over the whole screen (letterbox included) in its pixels.
+    if(outrun::ios::touch::active()){
+        SDL_RenderSetLogicalSize(renderer_,0,0);
+        outrun::ios::touch::draw(renderer_);
+        SDL_RenderSetLogicalSize(renderer_,int(width_),int(height_));
     }
 #endif
     SDL_ClearError();SDL_RenderPresent(renderer_);

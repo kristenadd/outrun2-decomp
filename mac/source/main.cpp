@@ -33,6 +33,10 @@
 #include "platform/pc_vehicle_control.hpp"
 #include "platform/vehicle_pose_filter.hpp"
 #include "renderer.hpp"
+#ifdef OR2_IOS_TOUCH
+#include "touch_controls.hpp"
+#include "platform/race_manager_runtime.hpp"
+#endif
 #include "enhancements/gpu_backend.hpp"
 #include "enhancements/frame_rate.hpp"
 #include "display_rate.hpp"
@@ -58,7 +62,11 @@ class MacPresenter final : public rt::Presenter {
 public:
     explicit MacPresenter(outrun::mac_runtime::MacRenderer& r):r_(r){}
     bool set_start_loading_scene(std::uint32_t scene)override{return outrun::mac_runtime::mac_renderer_set_start_loading_scene(r_,scene);}
-    bool set_start_loading_visible(bool v)override{return outrun::mac_runtime::mac_renderer_set_start_loading_visible(r_,v);}
+    bool set_start_loading_visible(bool v)override{
+#ifdef OR2_IOS_TOUCH
+        outrun::ios::touch::set_loading(v);   // no race controls over START's loading picture
+#endif
+        return outrun::mac_runtime::mac_renderer_set_start_loading_visible(r_,v);}
     bool set_frontend_visible(bool v)override{return outrun::mac_runtime::mac_renderer_set_frontend_visible(r_,v);}
     bool set_frontend_glyphs(const std::vector<outrun::platform::FrontendGlyph>& g)override{return outrun::mac_runtime::mac_renderer_set_frontend_glyphs(r_,g);}
     bool set_frontend_images(const std::vector<outrun::platform::FrontendListImage>& i)override{return outrun::mac_runtime::mac_renderer_set_frontend_images(r_,i);}
@@ -325,6 +333,10 @@ int main(int argc,char** argv){
         overlay_frame(diag,active_renderer);};
     diag.map_input=[&diag,&pad,&input_adapter,&lifecycle](std::uint64_t held,std::uint64_t,const rt::PadSnapshot&,outrun::platform::NativeInputState& out){
         pad.sample.buttons=std::uint32_t((pad.sample.buttons&~dualsense_mapped())|to_dualsense(held));
+#ifdef OR2_IOS_TOUCH
+        // The touch controls' layout follows the mode; the race clock (frames since GO) fades them.
+        if(diag.runtime)outrun::ios::touch::set_game_state(diag.runtime->mode_state.current,diag.runtime->race.manager.state.total_frames_7d39dc);
+#endif
         out=input_adapter.update(pad.sample,diag.runtime?diag.runtime->mode_state.current:0u);
         out.exit_requested|=diag.render_failed||!application_running();
         if(out.exit_requested)lifecycle.stop();};
