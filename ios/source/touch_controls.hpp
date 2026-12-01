@@ -37,6 +37,9 @@ void draw(SDL_Renderer* renderer);
 // game tick, and a light tick for a pressed touch control.
 void haptics_rumble(float heavy,float light);
 void haptics_tick();
+// Touch diagnostics line (printf format, ends with \n): stderr under OR2_TRACE, and always
+// Library/Caches/touch.log in the app's container.
+void tlog(const char* fmt,...) __attribute__((format(printf,1,2)));
 // The window's safe area as fractions of the screen (touch_safe_area.mm).
 struct Insets {float left{},right{},top{},bottom{};};
 Insets safe_area();

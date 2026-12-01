@@ -66,7 +66,12 @@ Reuses the Mac game: `mac/source/main.cpp`, `renderer.cpp`, `metal_d3d9.mm`,
   `SDL_RenderPresent` (`sdl_backend.cpp`), so over the letterbox too, inside the safe area
   (`touch_safe_area.mm`). `OR2_IOS_TOUCH=0` restores the controller requirement (the game holds
   with a notice while none is connected); `=2` shows them with a controller (the simulator always
-  has a virtual one). `[touch]` lines under `OR2_TRACE`. Defined by `OR2_IOS_TOUCH` (OutRunIOS
+  has a virtual one). `[touch]` lines under `OR2_TRACE`, and **always** in the app's `Library/Caches/touch.log` (~512 KB, then
+  `touch.old.log`; fingers down / up with their target, stick / swipe / tap presses, game modes, pad-sample
+  gaps over 250 ms, haptic engine starts / stops), for an intermittent report from ordinary play: the
+  user saw the menu touch controls stop responding sometimes (2026-11-30, not reproduced in a traced run).
+  Pull it with `xcrun devicectl device copy from --domain-type appDataContainer --domain-identifier <bundle id>
+  --source Library/Caches/touch.log`. Defined by `OR2_IOS_TOUCH` (OutRunIOS
   only, not visionOS).
 - `ios/source/display_rate.mm`: screen max FPS (120 on ProMotion).
 - `ios/Info.plist.in`: landscape, full screen, file sharing, scene manifest,

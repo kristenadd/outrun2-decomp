@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreHaptics/CoreHaptics.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -32,15 +33,19 @@ bool ready(){
         engine.playsHapticsOnly=YES;
         engine.autoShutdownEnabled=NO;
         // The system stops the engine in the background and may reset it: start again on the next use.
-        engine.stoppedHandler=^(CHHapticEngineStoppedReason){drop();};
-        engine.resetHandler=^{drop();};
+        engine.stoppedHandler=^(CHHapticEngineStoppedReason r){tlog("[touch] haptic engine stopped (reason %ld)\n",(long)r);drop();};
+        engine.resetHandler=^{tlog("[touch] haptic engine reset\n");drop();};
         CHHapticEvent* e=[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:@[
             [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:0.45f],
             [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.6f]] relativeTime:0];
         tick=[[CHHapticPattern alloc] initWithEvents:@[e] parameters:@[] error:&error];
     }
     if(!running){
-        if(![engine startAndReturnError:&error]){if(trace())std::fprintf(stderr,"[touch] haptic start: %s\n",error.localizedDescription.UTF8String);return false;}
+        const auto t0=std::chrono::steady_clock::now();
+        const bool ok=[engine startAndReturnError:&error];
+        const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+        tlog("[touch] haptic engine start %s in %.1f ms\n",ok?"ok":"failed",ms);
+        if(!ok){if(trace())std::fprintf(stderr,"[touch] haptic start: %s\n",error.localizedDescription.UTF8String);return false;}
         running=true;
     }
     if(!rumble){

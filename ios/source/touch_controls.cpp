@@ -10,9 +10,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
+#include <string>
 #include <cstdlib>
 #include <deque>
+#include <mutex>
 #include <functional>
 #include <vector>
 
@@ -27,7 +30,7 @@ struct Widget {float cx{},cy{},w{},h{};bool round{},shown{};};
 struct Finger {
     SDL_TouchID device{};SDL_FingerID id{};
     float x0{},y0{},x{},y{},ax{},ay{};   // start, now, swipe anchor
-    Uint32 t0{};Target target{Target::None};int button{-1};bool moved{},seen{};
+    Uint32 t0{};Target target{Target::None};int button{-1};bool moved{},seen{},long_logged{};
 };
 
 // Tuning, in screen heights.
@@ -59,6 +62,25 @@ struct State {
 } s;
 
 bool trace(){static const bool on=std::getenv("OR2_TRACE")!=nullptr;return on;}
+// Touch diagnostics: on stderr under OR2_TRACE, and always to <home>/Library/Caches/touch.log
+// (about 512 KB, the previous one kept as touch.old.log), so an intermittent problem met in
+// ordinary play can be read afterwards (xcrun devicectl device copy from --domain-type
+// appDataContainer). Each line starts with SDL's milliseconds since launch.
+}
+void tlog(const char* fmt,...){
+    char line[512];
+    va_list a;va_start(a,fmt);std::vsnprintf(line,sizeof line,fmt,a);va_end(a);
+    if(trace())std::fputs(line,stderr);
+    static std::mutex m;std::lock_guard lock(m);   // the haptic engine's handlers log from other threads
+    static std::FILE* f=nullptr;static long size=0;static std::string path,old;
+    if(path.empty()){const char* h=std::getenv("HOME");if(!h)return;path=std::string(h)+"/Library/Caches/touch.log";old=std::string(h)+"/Library/Caches/touch.old.log";}
+    if(f&&size>512*1024){std::fclose(f);f=nullptr;std::rename(path.c_str(),old.c_str());}
+    if(!f){f=std::fopen(path.c_str(),"a");if(!f)return;std::fseek(f,0,SEEK_END);size=std::ftell(f);
+        size+=std::fprintf(f,"---- %u launch or reopen\n",unsigned(SDL_GetTicks()));}
+    size+=std::fprintf(f,"%u %s",unsigned(SDL_GetTicks()),line);
+    std::fflush(f);
+}
+namespace {
 
 Layout layout_for(std::uint32_t mode){
     // START (13) is the 3-2-1 countdown (the car can rev); the race (16) starts at GO.
@@ -131,7 +153,17 @@ void classify(Finger& f){
 
 void press(std::uint32_t bits){if(s.queue.size()<3u)s.queue.push_back(bits);}
 // A light haptic tick (touch_haptics.mm), off with vibration=0.
-void tick(){if(outrun::driving::g_vibration_strength>0)haptics_tick();}
+void tick(){
+    if(outrun::driving::g_vibration_strength<=0)return;
+    const Uint64 t=SDL_GetPerformanceCounter();
+    haptics_tick();
+    const double ms=double(SDL_GetPerformanceCounter()-t)*1000.0/double(SDL_GetPerformanceFrequency());
+    if(ms>8.0)tlog("[touch] haptic tick took %.1f ms\n",ms);
+}
+const char* target_name(const Finger& f){
+    switch(f.target){case Target::Steer:return "steer";case Target::Pedals:return "pedals";case Target::Button:return "button";
+        case Target::Gesture:return "gesture";case Target::Stick:return "stick";default:return "none";}
+}
 
 void gesture_move(Finger& f){
     if(std::hypot(f.x-f.x0,f.y-f.y0)>TapSlop)f.moved=true;
@@ -139,7 +171,7 @@ void gesture_move(Finger& f){
     if(std::max(std::fabs(dx),std::fabs(dy))<SwipeStep)return;
     const std::uint32_t dir=std::fabs(dx)>=std::fabs(dy)?(dx<0?Left:Right):(dy<0?Up:Down);
     press(dir);tick();f.ax=f.x;f.ay=f.y;
-    if(trace())std::fprintf(stderr,"[touch] swipe %s\n",dir==Left?"left":dir==Right?"right":dir==Up?"up":"down");
+    tlog("[touch] swipe %s\n",dir==Left?"left":dir==Right?"right":dir==Up?"up":"down");
 }
 
 // ---- art ----------------------------------------------------------------
@@ -272,7 +304,7 @@ bool enabled(){
     return on;
 }
 void set_controller_connected(bool connected){
-    if(connected!=s.controller&&trace())std::fprintf(stderr,"[touch] controls %s\n",connected?"hidden (controller)":"shown (no controller)");
+    if(connected!=s.controller)tlog("[touch] controls %s\n",connected?"hidden (controller)":"shown (no controller)");
     s.controller=connected;
 }
 // OR2_IOS_TOUCH=2 (testing): shown even with a controller (the simulator always has one).
@@ -281,6 +313,7 @@ bool active(){return enabled()&&(!s.controller||forced());}
 
 void set_loading(bool visible){s.loading=visible;}
 void set_game_state(std::uint32_t mode,std::uint32_t race_frames){
+    if(mode!=s.mode)tlog("[touch] game mode %u -> %u\n",unsigned(s.mode),unsigned(mode));
     s.mode=mode;s.race_frames=race_frames;
     // The pause menu (mode 18) keeps the count, so the controls stay translucent after it.
     if(mode==13u)s.since_go=0;
@@ -288,10 +321,15 @@ void set_game_state(std::uint32_t mode,std::uint32_t race_frames){
 }
 
 void sample(PadSample& p){
+    {   // A gap between samples: the game (or the whole app) didn't run.
+        static Uint32 last=0;const Uint32 t=SDL_GetTicks();
+        if(last&&t-last>250u)tlog("[touch] no pad sample for %u ms (mode %u, %zu fingers held)\n",unsigned(t-last),unsigned(s.mode),s.fingers.size());
+        last=t;
+    }
     if(!active()){s.fingers.clear();s.queue.clear();s.phase=0;s.pressed={};return;}
     const Layout layout=layout_for(s.mode);
     if(layout!=s.layout){
-        if(trace())std::fprintf(stderr,"[touch] layout %s (mode %u)\n",layout==Layout::Race?"race":layout==Layout::Menu?"menu":"none",unsigned(s.mode));
+        tlog("[touch] layout %s (mode %u)\n",layout==Layout::Race?"race":layout==Layout::Menu?"menu":"none",unsigned(s.mode));
         s.layout=layout;
         for(auto& f:s.fingers){f.target=Target::None;f.button=-1;}   // held fingers do nothing until lifted
         s.queue.clear();s.phase=0;
@@ -310,6 +348,7 @@ void sample(PadSample& p){
             if(it==s.fingers.end()){
                 Finger f;f.device=device;f.id=sf->id;f.x0=f.x=f.ax=x;f.y0=f.y=f.ay=y;f.t0=now;f.seen=true;
                 classify(f);s.fingers.push_back(f);
+                tlog("[touch] down #%lld %s %d at %.2f,%.2f (%zu held)\n",(long long)f.id,target_name(f),f.button,x,y,s.fingers.size());
             }else{
                 it->x=x;it->y=y;it->seen=true;
                 if(it->target==Target::Gesture)gesture_move(*it);
@@ -317,10 +356,15 @@ void sample(PadSample& p){
         }
     }
     for(auto it=s.fingers.begin();it!=s.fingers.end();){
-        if(it->seen){++it;continue;}
+        if(it->seen){
+            if(!it->long_logged&&now-it->t0>5000u){it->long_logged=true;
+                tlog("[touch] #%lld (%s) held 5 s at %.2f,%.2f\n",(long long)it->id,target_name(*it),it->x,it->y);}
+            ++it;continue;
+        }
+        tlog("[touch] up #%lld %s after %u ms\n",(long long)it->id,target_name(*it),unsigned(now-it->t0));
         if(it->target==Target::Gesture&&!it->moved&&now-it->t0<TapMs){
             press(Cross);tick();
-            if(trace())std::fprintf(stderr,"[touch] tap\n");
+            tlog("[touch] tap\n");
         }
         it=s.fingers.erase(it);
     }
@@ -336,7 +380,7 @@ void sample(PadSample& p){
         s.knob_dx=dx;s.knob_dy=dy;s.pressed[Knob]=true;break;
     }
     if(dir!=s.stick_dir){
-        if(dir&&trace())std::fprintf(stderr,"[touch] stick %s\n",dir==Left?"left":dir==Right?"right":dir==Up?"up":"down");
+        if(dir)tlog("[touch] stick %s\n",dir==Left?"left":dir==Right?"right":dir==Up?"up":"down");
         s.stick_dir=dir;s.stick_ticks=0;
         if(dir)tick();
     }
