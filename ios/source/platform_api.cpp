@@ -109,12 +109,16 @@ void hold_while_unavailable(){
 }
 }
 void padSetRumble(float heavy,float light){
+#if defined(OR2_VISIONOS)
+    outrun::vision::gamepad_rumble(heavy,light);   // GameController haptics (vision_gamepad.hpp)
+#else
 #ifdef OR2_IOS_TOUCH
     // Playing by touch: the iPhone itself vibrates (iPads have no Taptic Engine).
     if(outrun::ios::touch::active()){outrun::ios::touch::haptics_rumble(heavy,light);return;}
     outrun::ios::touch::haptics_rumble(0.0f,0.0f);
 #endif
     sdl_rumble(controller,heavy,light);
+#endif
 }
 bool application_initialize(std::string& error){
     if(!outrun::ios::sdl_ready()||SDL_InitSubSystem(SDL_INIT_AUDIO)<0){error=SDL_GetError();return false;}

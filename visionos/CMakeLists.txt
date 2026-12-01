@@ -58,6 +58,9 @@ target_compile_features(OutRunVision PRIVATE cxx_std_17)
 target_compile_definitions(OutRunVision PRIVATE $<$<NOT:$<COMPILE_LANGUAGE:Swift>>:OR2_MAC_HOST=1 OR2_IOS=1 OR2_VISIONOS=1 SDL_MAIN_HANDLED>)
 target_include_directories(OutRunVision PRIVATE source "${OR2_IOS_SOURCE}" "${OR2_MAC_SOURCE}")
 target_compile_options(OutRunVision PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+# The Xcode generator drops that OBJCXX condition (the .mm files build without ARC there).
+# The controller's haptic engines come back autoreleased (freed mid-race without ARC): ARC by file.
+set_source_files_properties(source/vision_gamepad.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 # The game's main() runs on its own thread (vision_main.mm); SwiftUI owns the process's main.
 set_source_files_properties("${OR2_MAC_SOURCE}/main.cpp" PROPERTIES COMPILE_DEFINITIONS "main=or2_game_main")
 set_source_files_properties(source/StereoMaterial.usda PROPERTIES MACOSX_PACKAGE_LOCATION Resources)

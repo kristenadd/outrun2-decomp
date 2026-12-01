@@ -1118,7 +1118,21 @@ a race. Don't chase them again unless the user reports one.
   Taptic Engine instead (`ios/source/touch_haptics.mm`, a looping Core Haptics event; iPads have none),
   plus a light tick on touch buttons, stick steps, swipes and taps. `vibration=` in options.ini (0..10,
   default 7, Multi Input's VibrationStrength; 0 off). `[vib]` peaks every second under `OR2_TRACE`.
-  visionOS (GameController input) has no rumble yet.
+  visionOS: `vision_gamepad.mm` `gamepad_rumble` plays them on the controller's own Core Haptics engines
+  (heavy on the left handle, light on the right when it has both, else the stronger on one;
+  quiet while the scene is unfocused; `[pad] haptics:` under `OR2_TRACE`), not yet felt on the headset.
+  visionOS can't make an advanced (looping) player on a controller's engine (Cocoa 4097 "Couldn't
+  communicate with a helper application", main thread too; the engine then fails with -4810), so
+  each motor plays plain players of 120 ms bursts every 100 ms. `OR2_RUMBLE_TEST=1` pulses the
+  motors (heavy 1 s, light 1 s, every 3 s) anywhere, for testing on the headset; `OR2_RUMBLE_SINGLE=1`
+  uses one engine (Default locality). The user felt the test pulses on both sides (Xbox controller,
+  2026-11-30); rumble in a race not yet confirmed.
+  **Trap (crashed the headset):** the Xcode generator drops `$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc`, so
+  the iOS / visionOS `.mm` files build **without ARC** in the device builds (the Makefile simulator
+  builds have it). The controller's haptic engines came back autoreleased and were freed mid-race
+  (`-[NSRecursiveLock startAndReturnError:]`). `touch_haptics.mm` and `vision_gamepad.mm` now get
+  `-fobjc-arc` per file (`set_source_files_properties`); the older `.mm` files are still MRC there.
+  Check a build with `otool -Iv` (stubs for `objc_storeStrong` / `objc_retain*` called from the function).
 - Metal renderer: fewer render passes, clears folded into the next pass,
   GPU-private back buffer, and **pipelined frames** (CPU builds frame N+1 while
   the GPU draws N; one frame of latency). 1080p FXAA went from 26–28 to 60 fps

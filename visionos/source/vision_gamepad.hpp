@@ -14,6 +14,11 @@ namespace outrun::vision {
 // caller's). False without a controller (pad left neutral). `sdl_type`: the
 // SDL_GameControllerType the controller corresponds to (button prompts), -1 without one.
 bool gamepad_read(ps5::PadSample& pad,int& sdl_type);
+// Vibration (driving/pc_vibration.hpp), once per game tick: the heavy and light
+// motors 0..1 through the controller's Core Haptics engines (heavy on the left
+// handle, light on the right, when it has both; else the stronger on one).
+// Quiet while the scene isn't focused.
+void gamepad_rumble(float heavy,float light);
 // The connected controllers' names, ", " separated (empty: none).
 std::string gamepad_names();
 }
