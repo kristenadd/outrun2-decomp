@@ -76,7 +76,7 @@ add_executable(OutRunIOS MACOSX_BUNDLE
     "${OR2_MAC_SOURCE}/main.cpp" "${OR2_MAC_SOURCE}/setup_display.cpp" "${PROJECT_SOURCE_DIR}/src/runtime/game_host.cpp"
     "${OR2_MAC_SOURCE}/renderer.cpp" "${OR2_MAC_SOURCE}/sdl_backend.cpp" "${OR2_MAC_SOURCE}/audio.cpp"
     source/platform_api.cpp source/ios_paths.mm source/ios_screens.cpp source/ios_scene.mm
-    source/touch_controls.cpp source/touch_safe_area.mm
+    source/touch_controls.cpp source/touch_safe_area.mm source/touch_haptics.mm
     ${OR2_IOS_ICONS})
 target_compile_features(OutRunIOS PRIVATE cxx_std_17)
 target_compile_definitions(OutRunIOS PRIVATE OR2_MAC_HOST=1 OR2_IOS=1 OR2_IOS_TOUCH=1)

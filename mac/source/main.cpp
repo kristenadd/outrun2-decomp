@@ -21,6 +21,7 @@
 #include "platform/pc_vertex_shader_setup.hpp"
 #include "platform/frontend_profiles.hpp"    // g_holly_course2
 #include "driving/pc_common_control.hpp"
+#include "driving/pc_vibration.hpp"       // g_vibration_strength
 #include "platform/race_hud_runtime.hpp"
 #include "platform/race_area_runtime.hpp"
 #include "platform/pc_screen.hpp"
@@ -132,6 +133,9 @@ u64 dualsense_mapped(){u64 m=0;for(const auto& e:PadMap)m|=e.first;return m;}
 //                       740C88; OutRun2006Tweaks' default); 0 = the linear fallback
 //   car_shade=1         the car darkens under the road's baked shades (4A45F0, the
 //                       car's light rate); 0 = the car always fully lit
+//   vibration=7         controller rumble strength 0..10 (the C2C Xbox vibration, as
+//                       OutRun 2006 C2C Multi Input's VibrationStrength); on an iPhone
+//                       played by touch, its haptics; 0 = off
 //   holly_course2=3     the PSP's second Holly course (MIX 2 COURSE) on the C2C driver screen,
 //                       as OutRun2006Tweaks' EnableHollyCourse2: 0 off, 1 unlocked with Holly 1,
 //                       2 unlocked at Holly 1 rank A, 3 hidden until Holly 1 rank A
@@ -170,6 +174,10 @@ void load_options(){
         const auto eq=l.find('=');if(l.empty()||l[0]=='#'||eq==std::string::npos)continue;
         const std::string k=l.substr(0,eq);const unsigned v=unsigned(std::strtoul(l.c_str()+eq+1,nullptr,10));
         if(k=="car_shade")outrun::driving::g_car_road_shade=v!=0;
+        else if(k=="vibration"){
+            if(v>10)throw std::runtime_error("vibration must be between 0 and 10");
+            outrun::driving::g_vibration_strength=int(v);
+        }
         else if(k=="holly_course2"){
             if(v>3)throw std::runtime_error("holly_course2 must be between 0 and 3");
             outrun::platform::g_holly_course2=v;
@@ -337,6 +345,23 @@ int main(int argc,char** argv){
         // The touch controls' layout follows the mode; the race clock (frames since GO) fades them.
         if(diag.runtime)outrun::ios::touch::set_game_state(diag.runtime->mode_state.current,diag.runtime->race.manager.state.total_frames_7d39dc);
 #endif
+        {   // Port-only vibration (pc_vibration.hpp): the player car's motors while its control
+            // (GamePlCar_Ctrl) runs; quiet once it stops (pause, menus, endings).
+            static std::uint32_t seen=0,stale=0;float heavy=0.0f,light=0.0f;
+            if(diag.runtime){
+                const auto& w=diag.runtime->race.car_world;
+                if(w.frames!=seen){seen=w.frames;stale=0;}else if(stale<1000u)++stale;
+                if(stale<4u){heavy=w.vibration.left;light=w.vibration.right;}
+            }
+            padSetRumble(heavy,light);
+            // OR2_TRACE: the strongest motor values of each second of racing.
+            static const bool trace=[]{const char* v=std::getenv("OR2_TRACE");return v&&*v&&*v!='0';}();
+            static float peak_heavy=0.0f,peak_light=0.0f;static unsigned ticks=0;
+            if(trace&&stale<4u){
+                peak_heavy=std::max(peak_heavy,heavy);peak_light=std::max(peak_light,light);
+                if(++ticks>=60u){std::fprintf(stderr,"[vib] heavy %.3f light %.3f (peak of 60 ticks)\n",peak_heavy,peak_light);ticks=0;peak_heavy=peak_light=0.0f;}
+            }
+        }
         out=input_adapter.update(pad.sample,diag.runtime?diag.runtime->mode_state.current:0u);
         out.exit_requested|=diag.render_failed||!application_running();
         if(out.exit_requested)lifecycle.stop();};

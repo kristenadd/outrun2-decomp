@@ -509,6 +509,17 @@ bool race_player_car_control_4a8330(NativeRuntimeContext& c,driving::PcMatrixSta
     f.parent.route_state=f.variant();f.parent.stage_denominator_base=w.stage_base_841fa4;
     f.parent.world_scale_divisor=0.0166112948f;                                  // 7162C4 = 1/60.2
     const auto depth=matrices.depth;
+    // Port-only: the Xbox runs CalcVibrationValues (114C60) at the start of GamePlCar_Ctrl.
+    try{
+        driving::PcVibrationInputs vin;
+        vin.stage_unique=driving::pc_stage_number(f.stages,f.e.u32(0x68));        // 44DC50(450380(8))
+        const auto hit=f.e.u32(0xdd4);                                             // s_EventWork[+DD4].event_data
+        if(hit==8u)vin.hit_car_speed=f.e.f32(0x1c4);
+        else if(hit>=NativeRaceManager::CarWorkFirst&&hit<32u&&(c.event_state.slots[hit].flags&3u))
+            vin.hit_car_speed=Bytes(c.race.manager.car_works_7815a0.data()+std::size_t(hit-NativeRaceManager::CarWorkFirst)*NativeRaceManager::CarWorkStride,
+                NativeRaceManager::CarWorkStride).f32(0x1c4);
+        driving::calc_vibration_values_114c60(f.e,vin,driving::g_vibration_strength,w.vibration);
+    }catch(const std::exception&){w.vibration.left=w.vibration.right=0.0f;}
     try{driving::game_pl_car_ctrl_4a8330(f.e,f.parent,f.parent_state,{&f,game_service});}
     catch(const std::exception& ex){f.fail(0x4a8330u,ex.what());}
     // A fault leaves the matrices its pushes made: drop them, or the event stack shared by

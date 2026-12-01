@@ -5,6 +5,7 @@
 #include "platform/button_prompts.hpp"
 #include "mac_paths.hpp"
 #include "system/files.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
@@ -16,6 +17,17 @@ namespace {
 bool initialized=false,running=true;
 std::string retail,cache;
 SDL_GameController* controller=nullptr;
+// SDL rumble for padSetRumble: sent when it changes (1/256 steps) and refreshed while on;
+// each send lasts 250 ms, so a game that stops sending (a stall) goes quiet by itself.
+void sdl_rumble(SDL_GameController* c,float heavy,float light){
+    static SDL_GameController* sent_to=nullptr;static Uint16 sent_lo=0,sent_hi=0;static Uint32 sent_at=0;
+    if(!c){sent_to=nullptr;return;}
+    const Uint16 lo=Uint16(Uint16(std::clamp(heavy,0.0f,1.0f)*255.0f)*257u),hi=Uint16(Uint16(std::clamp(light,0.0f,1.0f)*255.0f)*257u);
+    const Uint32 now=SDL_GetTicks();
+    if(c==sent_to&&lo==sent_lo&&hi==sent_hi&&(!(lo|hi)||now-sent_at<100u))return;
+    SDL_GameControllerRumble(c,lo,hi,(lo|hi)?250u:0u);
+    sent_to=c;sent_lo=lo;sent_hi=hi;sent_at=now;
+}
 void read_pad(outrun::ps5::PadSample& p){
     using namespace outrun::ps5;
     p=PadSample{};p.connected=true;
@@ -47,6 +59,7 @@ void read_pad(outrun::ps5::PadSample& p){
     if(keys[SDL_SCANCODE_ESCAPE])running=false;
 }
 }
+void padSetRumble(float heavy,float light){sdl_rumble(controller,heavy,light);}
 bool application_initialize(std::string& error){
     SDL_SetMainReady();
     if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER|SDL_INIT_EVENTS)<0){error=SDL_GetError();return false;}

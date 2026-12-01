@@ -16,6 +16,10 @@ in a diamond on the right (Triangle top, Circle right, Square left, Cross
 bottom), with a small R2 above it (change class, original BGM, reverse); a
 swipe elsewhere is a D-pad press and a tap is Cross (the prompts show
 PlayStation art, when the game folder has it).
+**Vibration:** a controller rumbles as on the Xbox version (road, kerbs,
+walls, other cars, landings). Played by touch, an iPhone vibrates instead and
+ticks when a control is pressed (iPads have no vibration motor).
+`vibration=` in `options.ini` sets the strength (0..10, default 7; 0 off).
 `OR2_IOS_TOUCH=0` turns touch off: the game then waits on "Connect a game
 controller" until one is connected (and if it disconnects mid-play). A
 hardware keyboard (iPad) keeps the Mac key bindings but does not count as a

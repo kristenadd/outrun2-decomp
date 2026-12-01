@@ -5,6 +5,7 @@
 // here from distance functions into textures at the size it is shown, once per
 // screen size (no image files).
 #include "touch_controls.hpp"
+#include "driving/pc_vibration.hpp"   // g_vibration_strength
 #include <SDL.h>
 #include <algorithm>
 #include <array>
@@ -129,13 +130,15 @@ void classify(Finger& f){
 }
 
 void press(std::uint32_t bits){if(s.queue.size()<3u)s.queue.push_back(bits);}
+// A light haptic tick (touch_haptics.mm), off with vibration=0.
+void tick(){if(outrun::driving::g_vibration_strength>0)haptics_tick();}
 
 void gesture_move(Finger& f){
     if(std::hypot(f.x-f.x0,f.y-f.y0)>TapSlop)f.moved=true;
     const float dx=f.x-f.ax,dy=f.y-f.ay;
     if(std::max(std::fabs(dx),std::fabs(dy))<SwipeStep)return;
     const std::uint32_t dir=std::fabs(dx)>=std::fabs(dy)?(dx<0?Left:Right):(dy<0?Up:Down);
-    press(dir);f.ax=f.x;f.ay=f.y;
+    press(dir);tick();f.ax=f.x;f.ay=f.y;
     if(trace())std::fprintf(stderr,"[touch] swipe %s\n",dir==Left?"left":dir==Right?"right":dir==Up?"up":"down");
 }
 
@@ -316,11 +319,12 @@ void sample(PadSample& p){
     for(auto it=s.fingers.begin();it!=s.fingers.end();){
         if(it->seen){++it;continue;}
         if(it->target==Target::Gesture&&!it->moved&&now-it->t0<TapMs){
-            press(Cross);
+            press(Cross);tick();
             if(trace())std::fprintf(stderr,"[touch] tap\n");
         }
         it=s.fingers.erase(it);
     }
+    const auto before=s.pressed;
     s.pressed={};
     // Menu joystick: the first finger on it moves the knob.
     std::uint32_t dir=0;s.knob_dx=s.knob_dy=0;
@@ -334,6 +338,7 @@ void sample(PadSample& p){
     if(dir!=s.stick_dir){
         if(dir&&trace())std::fprintf(stderr,"[touch] stick %s\n",dir==Left?"left":dir==Right?"right":dir==Up?"up":"down");
         s.stick_dir=dir;s.stick_ticks=0;
+        if(dir)tick();
     }
     bool stick_on=false;
     if(dir){
@@ -346,6 +351,8 @@ void sample(PadSample& p){
         case Target::Button:s.pressed[f.button]=true;break;
         default:break;
     }
+    // A light tick for each control pressed (not the steering arrows or the pedals: held).
+    for(int id:{View,ShiftDown,ShiftUp,Pause,BCross,BCircle,BSquare,BTriangle,BR2})if(s.pressed[id]&&!before[id])tick();
     auto& b=p.buttons;
     if(s.pressed[SteerL]!=s.pressed[SteerR]){
         if(s.pressed[SteerL]){b|=Left;p.left_x=0;}else{b|=Right;p.left_x=255;}

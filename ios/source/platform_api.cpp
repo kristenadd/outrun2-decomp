@@ -8,6 +8,7 @@
 #include "platform/button_prompts.hpp"
 #include "mac_paths.hpp"
 #include "ios_screens.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
@@ -25,6 +26,17 @@ namespace {
 bool initialized=false,running=true;
 std::string retail,cache;
 SDL_GameController* controller=nullptr;
+// SDL rumble for padSetRumble: sent when it changes (1/256 steps) and refreshed while on;
+// each send lasts 250 ms, so a game that stops sending (a stall) goes quiet by itself.
+void sdl_rumble(SDL_GameController* c,float heavy,float light){
+    static SDL_GameController* sent_to=nullptr;static Uint16 sent_lo=0,sent_hi=0;static Uint32 sent_at=0;
+    if(!c){sent_to=nullptr;return;}
+    const Uint16 lo=Uint16(Uint16(std::clamp(heavy,0.0f,1.0f)*255.0f)*257u),hi=Uint16(Uint16(std::clamp(light,0.0f,1.0f)*255.0f)*257u);
+    const Uint32 now=SDL_GetTicks();
+    if(c==sent_to&&lo==sent_lo&&hi==sent_hi&&(!(lo|hi)||now-sent_at<100u))return;
+    SDL_GameControllerRumble(c,lo,hi,(lo|hi)?250u:0u);
+    sent_to=c;sent_lo=lo;sent_hi=hi;sent_at=now;
+}
 [[maybe_unused]] void open_controller(){   // iOS (visionOS reads GameController)
     if(controller&&!SDL_GameControllerGetAttached(controller)){SDL_GameControllerClose(controller);controller=nullptr;}
     if(!controller)for(int i=0;i<SDL_NumJoysticks();++i)if(SDL_IsGameController(i)){controller=SDL_GameControllerOpen(i);if(controller)break;}
@@ -95,6 +107,14 @@ void hold_while_unavailable(){
         if(!outrun::ios::wait_for_controller(SDL_GetKeyboardFocus())){running=false;return;}
     }
 }
+}
+void padSetRumble(float heavy,float light){
+#ifdef OR2_IOS_TOUCH
+    // Playing by touch: the iPhone itself vibrates (iPads have no Taptic Engine).
+    if(outrun::ios::touch::active()){outrun::ios::touch::haptics_rumble(heavy,light);return;}
+    outrun::ios::touch::haptics_rumble(0.0f,0.0f);
+#endif
+    sdl_rumble(controller,heavy,light);
 }
 bool application_initialize(std::string& error){
     if(!outrun::ios::sdl_ready()||SDL_InitSubSystem(SDL_INIT_AUDIO)<0){error=SDL_GetError();return false;}

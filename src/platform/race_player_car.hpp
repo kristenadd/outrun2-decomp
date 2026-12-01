@@ -15,6 +15,7 @@
 #include "driving/pc_matrix_stack.hpp"
 #include "driving/pc_collision.hpp"
 #include "driving/pc_common_control.hpp"
+#include "driving/pc_vibration.hpp"
 #include "platform/race_input.hpp"
 #include <array>
 #include <cstdint>
@@ -57,6 +58,9 @@ struct RaceCarWorld {
     driving::PcPlatformGhost47f780State ghost_record{};
     driving::PcPlatformGhost4671State ghost_route{};
     std::uint32_t frames{};
+    // Port-only controller vibration (C2C Xbox 114C60, pc_vibration.hpp), run on
+    // the player car each GamePlCar_Ctrl; frames says when it last ran.
+    driving::PcVibrationState vibration{};
     std::map<std::uint32_t,std::uint32_t> missing;   // PC service -> count
     std::uint32_t last_error_pc{};
     std::string last_error;

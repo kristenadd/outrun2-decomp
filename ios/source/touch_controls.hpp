@@ -32,6 +32,11 @@ void sample(outrun::ps5::PadSample& pad);
 // Draws the controls over the finished frame, in the renderer's output
 // pixels (call with no logical size set), just before it is presented.
 void draw(SDL_Renderer* renderer);
+// Haptics while the touch controls are active (touch_haptics.mm; iPhone only,
+// iPads have no Taptic Engine): the game's two vibration motors 0..1, sent every
+// game tick, and a light tick for a pressed touch control.
+void haptics_rumble(float heavy,float light);
+void haptics_tick();
 // The window's safe area as fractions of the screen (touch_safe_area.mm).
 struct Insets {float left{},right{},top{},bottom{};};
 Insets safe_area();

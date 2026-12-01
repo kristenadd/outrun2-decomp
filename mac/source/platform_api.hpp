@@ -26,5 +26,9 @@ void padUpdate(PadState*);
 bool padIsConnected(const PadState*);
 u64 padGetButtons(const PadState*);u64 padGetButtonsDown(const PadState*);u64 padGetButtonsUp(const PadState*);
 HidAnalogStickState padGetStickPos(const PadState*,unsigned);
+// Port-only vibration (driving/pc_vibration.hpp), once per game tick: the heavy
+// (low-frequency) and light (high-frequency) motors 0..1. Controller rumble; on
+// iOS while touch controls are active, the iPhone's haptics instead.
+void padSetRumble(float heavy,float light);
 
 std::string application_cache();

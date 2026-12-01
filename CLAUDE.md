@@ -1107,6 +1107,18 @@ a race. Don't chase them again unless the user reports one.
     device copy to … --source <folder> --destination "Documents/[<game folder>/]textures/load/<folder>"`
     (one folder per call; the iPad's game files are in `Documents` itself, the
     iPhone's and Vision Pro's in `Documents/Outrun2006 Coast 2 Coast`).
+- **Controller vibration and touch haptics** (2026-11-30, checked on the Mac with autoplay, **not yet
+  felt by the user**): the PC has no vibration code; the C2C Xbox's `CalcVibrationValues` (0x114C60,
+  surface table 0x1149C0), as OutRun 2006 C2C Multi Input runs it (`../multi-device-input`,
+  `hooks_forcefeedback.cpp`), is transliterated in `src/driving/pc_vibration.cpp` and run on the player
+  car at the start of each GamePlCar_Ctrl (`race_player_car.cpp`, state in `car_world.vibration`). It
+  rewrites the car's `+8` flags on a copy, so the race is unchanged. The host (`main.cpp`) sends the
+  heavy / light motors each tick to `padSetRumble` (SDL rumble on Mac / iOS; quiet once the car's
+  control stops: pause, menus); on iOS while the touch controls are active they go to the iPhone's
+  Taptic Engine instead (`ios/source/touch_haptics.mm`, a looping Core Haptics event; iPads have none),
+  plus a light tick on touch buttons, stick steps, swipes and taps. `vibration=` in options.ini (0..10,
+  default 7, Multi Input's VibrationStrength; 0 off). `[vib]` peaks every second under `OR2_TRACE`.
+  visionOS (GameController input) has no rumble yet.
 - Metal renderer: fewer render passes, clears folded into the next pass,
   GPU-private back buffer, and **pipelined frames** (CPU builds frame N+1 while
   the GPU draws N; one frame of latency). 1080p FXAA went from 26–28 to 60 fps
