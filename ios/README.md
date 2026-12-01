@@ -151,6 +151,9 @@ builds an unsigned device binary (compile and link check only).
 - Same features as the Mac build: Options > Settings aspect ratio,
   resolution, MSAA / FXAA, and 120 fps on ProMotion iPhones and iPads.
 - The app is landscape only and full screen (no iPad split view).
+- Swipes from the screen edges reach iOS at once (home, Control Center): with
+  the edges deferred, iOS sometimes held every later touch and the touch
+  controls froze.
 - Leaving the app (home, app switcher) holds the game: nothing is drawn in
   the background, and it continues on return.
 - LAN races ask for local network permission the first time.

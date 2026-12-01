@@ -70,6 +70,14 @@ Reuses the Mac game: `mac/source/main.cpp`, `renderer.cpp`, `metal_d3d9.mm`,
   `touch.old.log`; fingers down / up with their target, stick / swipe / tap presses, game modes, pad-sample
   gaps over 250 ms, haptic engine starts / stops), for an intermittent report from ordinary play: the
   user saw the menu touch controls stop responding sometimes (2026-11-30, not reproduced in a traced run).
+  Caught once (2026-12-01, menus): iOS delivered one touch's start and then nothing (no end, no new touches)
+  while the game kept sampling; background → foreground brought touch back (a window-level probe showed iOS
+  delivering the held touches in one burst). **Cause found** (user: swipe from
+  the Dynamic Island into the joystick reproduces it): SDL defers system gestures on all edges of a full-screen
+  window; a touch starting at the island's edge made iOS hold every later touch (released in one burst seconds
+  later or on resign-active); taps on the face buttons near the home bar did it too. Deferring top / bottom only
+  still froze; **no deferred edge** fixed it (user-tested, 2026-12-01): `ios_scene.mm` defers none, so one swipe
+  reaches home / Control Center (`OR2_IOS_DEFER_EDGES=all|topbottom` for testing).
   Pull it with `xcrun devicectl device copy from --domain-type appDataContainer --domain-identifier <bundle id>
   --source Library/Caches/touch.log`. Defined by `OR2_IOS_TOUCH` (OutRunIOS
   only, not visionOS).
