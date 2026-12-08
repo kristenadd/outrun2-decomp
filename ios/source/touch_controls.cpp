@@ -28,9 +28,9 @@ enum class Layout {None,Race,Menu};
 enum class Target {None,Steer,Pedals,Button,Gesture,Stick};
 struct Widget {float cx{},cy{},w{},h{};bool round{},shown{};};
 struct Finger {
-    SDL_TouchID device{};SDL_FingerID id{};
+    std::uint64_t id{};                  // touch_input.mm's serial: one per touch, never reused
     float x0{},y0{},x{},y{},ax{},ay{};   // start, now, swipe anchor
-    Uint32 t0{};Target target{Target::None};int button{-1};bool moved{},seen{},long_logged{};
+    Uint32 t0{};Target target{Target::None};int button{-1};bool moved{},long_logged{};
 };
 
 // Tuning, in screen heights.
@@ -326,7 +326,10 @@ void sample(PadSample& p){
         if(last&&t-last>250u)tlog("[touch] no pad sample for %u ms (mode %u, %zu fingers held)\n",unsigned(t-last),unsigned(s.mode),s.fingers.size());
         last=t;
     }
-    if(!active()){s.fingers.clear();s.queue.clear();s.phase=0;s.pressed={};return;}
+    stall_watch_sample();
+    if(!active()){   // drop what touches did meanwhile (a controller is in use)
+        static std::vector<TouchEvent> dropped;if(input_installed())input_drain(dropped);
+        s.fingers.clear();s.queue.clear();s.phase=0;s.pressed={};return;}
     const Layout layout=layout_for(s.mode);
     if(layout!=s.layout){
         tlog("[touch] layout %s (mode %u)\n",layout==Layout::Race?"race":layout==Layout::Menu?"menu":"none",unsigned(s.mode));
@@ -337,36 +340,42 @@ void sample(PadSample& p){
     build_layout();
     const float A=screen_aspect();
     const Uint32 now=SDL_GetTicks();
-    for(auto& f:s.fingers)f.seen=false;
-    for(int d=0,nd=SDL_GetNumTouchDevices();d<nd;++d){
-        const SDL_TouchID device=SDL_GetTouchDevice(d);
-        for(int i=0,n=SDL_GetNumTouchFingers(device);i<n;++i){
-            const SDL_Finger* sf=SDL_GetTouchFinger(device,i);
-            if(!sf)continue;
-            const float x=sf->x*A,y=sf->y;
-            auto it=std::find_if(s.fingers.begin(),s.fingers.end(),[&](const Finger& f){return f.device==device&&f.id==sf->id;});
-            if(it==s.fingers.end()){
-                Finger f;f.device=device;f.id=sf->id;f.x0=f.x=f.ax=x;f.y0=f.y=f.ay=y;f.t0=now;f.seen=true;
-                classify(f);s.fingers.push_back(f);
-                tlog("[touch] down #%lld %s %d at %.2f,%.2f (%zu held)\n",(long long)f.id,target_name(f),f.button,x,y,s.fingers.size());
-            }else{
-                it->x=x;it->y=y;it->seen=true;
-                if(it->target==Target::Gesture)gesture_move(*it);
+    input_install();
+    static std::vector<TouchEvent> events;
+    input_drain(events);
+    for(const auto& e:events){
+        const float x=e.x*A,y=e.y;
+        auto it=std::find_if(s.fingers.begin(),s.fingers.end(),[&](const Finger& f){return f.id==e.serial;});
+        if(e.phase==TouchPhase::Began){
+            if(it!=s.fingers.end())continue;
+            Finger f;f.id=e.serial;f.x0=f.x=f.ax=x;f.y0=f.y=f.ay=y;f.t0=now;
+            classify(f);s.fingers.push_back(f);
+            tlog("[touch] down #%llu %s %d at %.2f,%.2f (%zu held)\n",(unsigned long long)f.id,target_name(f),f.button,x,y,s.fingers.size());
+        }else if(it==s.fingers.end())continue;
+        else if(e.phase==TouchPhase::Moved){
+            it->x=x;it->y=y;
+            if(it->target==Target::Gesture)gesture_move(*it);
+        }else{
+            const bool ended=e.phase==TouchPhase::Ended;
+            if(ended){it->x=x;it->y=y;if(it->target==Target::Gesture)gesture_move(*it);}
+            tlog("[touch] %s #%llu %s after %u ms\n",ended?"up":"cancelled",(unsigned long long)it->id,target_name(*it),unsigned(now-it->t0));
+            if(ended&&it->target==Target::Gesture&&!it->moved&&now-it->t0<TapMs){
+                press(Cross);tick();
+                tlog("[touch] tap\n");
             }
+            s.fingers.erase(it);
         }
     }
-    for(auto it=s.fingers.begin();it!=s.fingers.end();){
-        if(it->seen){
-            if(!it->long_logged&&now-it->t0>5000u){it->long_logged=true;
-                tlog("[touch] #%lld (%s) held 5 s at %.2f,%.2f\n",(long long)it->id,target_name(*it),it->x,it->y);}
-            ++it;continue;
-        }
-        tlog("[touch] up #%lld %s after %u ms\n",(long long)it->id,target_name(*it),unsigned(now-it->t0));
-        if(it->target==Target::Gesture&&!it->moved&&now-it->t0<TapMs){
-            press(Cross);tick();
-            tlog("[touch] tap\n");
-        }
-        it=s.fingers.erase(it);
+    for(auto& f:s.fingers)if(!f.long_logged&&now-f.t0>5000u){f.long_logged=true;
+        tlog("[touch] #%llu (%s) held 5 s at %.2f,%.2f\n",(unsigned long long)f.id,target_name(f),f.x,f.y);}
+    {   // Diagnostics: SDL's own finger count against UIKit's, logged when they disagree for 1 s.
+        int sdl=0;for(int d=0,nd=SDL_GetNumTouchDevices();d<nd;++d)sdl+=SDL_GetNumTouchFingers(SDL_GetTouchDevice(d));
+        static Uint32 since=0;static bool logged=false;
+        const std::size_t ui=input_live();
+        if(std::size_t(sdl)!=ui){
+            if(!since)since=now;
+            if(!logged&&now-since>1000u){logged=true;tlog("[touch] SDL has %d fingers, UIKit %zu (1 s)\n",sdl,ui);}
+        }else{if(logged)tlog("[touch] SDL and UIKit agree again (%zu fingers)\n",ui);since=0;logged=false;}
     }
     const auto before=s.pressed;
     s.pressed={};

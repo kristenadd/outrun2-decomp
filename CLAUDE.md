@@ -78,6 +78,15 @@ Reuses the Mac game: `mac/source/main.cpp`, `renderer.cpp`, `metal_d3d9.mm`,
   later or on resign-active); taps on the face buttons near the home bar did it too. Deferring top / bottom only
   still froze; **no deferred edge** fixed it (user-tested, 2026-12-01): `ios_scene.mm` defers none, so one swipe
   reaches home / Control Center (`OR2_IOS_DEFER_EDGES=all|topbottom` for testing).
+  **Touches from UIKit** (2026-12-08, simulator-checked, **not yet confirmed by the user**): the controls
+  read SDL's finger state per sample before; iOS reuses UITouch objects (SDL's finger id is the address),
+  so a lift and another press between two samples inherited the old finger's target (a gas press kept
+  steering 5 s), and some sessions got no fingers from SDL after the first presses while the game ran.
+  Now `touch_input.mm` swizzles `-[UIWindow sendEvent:]` and queues every touch phase with its own serial
+  (Began..Ended / Cancelled; touches missing from an event and all touches on resign active end as
+  cancelled). `[touch] SDL has N fingers, UIKit M` logs when the two disagree for 1 s. `stall_watch.mm`
+  logs the game thread's stack (`[stall]`, image + offset for atos) when pad samples stop for 1 s, plus
+  audio session interruptions; none were caught 2026-12-01..08 (the game never stalled).
   Pull it with `xcrun devicectl device copy from --domain-type appDataContainer --domain-identifier <bundle id>
   --source Library/Caches/touch.log`. Defined by `OR2_IOS_TOUCH` (OutRunIOS
   only, not visionOS).

@@ -76,7 +76,7 @@ add_executable(OutRunIOS MACOSX_BUNDLE
     "${OR2_MAC_SOURCE}/main.cpp" "${OR2_MAC_SOURCE}/setup_display.cpp" "${PROJECT_SOURCE_DIR}/src/runtime/game_host.cpp"
     "${OR2_MAC_SOURCE}/renderer.cpp" "${OR2_MAC_SOURCE}/sdl_backend.cpp" "${OR2_MAC_SOURCE}/audio.cpp"
     source/platform_api.cpp source/ios_paths.mm source/ios_screens.cpp source/ios_scene.mm
-    source/touch_controls.cpp source/touch_safe_area.mm source/touch_haptics.mm
+    source/touch_controls.cpp source/touch_safe_area.mm source/touch_haptics.mm source/stall_watch.mm source/touch_input.mm
     ${OR2_IOS_ICONS})
 target_compile_features(OutRunIOS PRIVATE cxx_std_17)
 target_compile_definitions(OutRunIOS PRIVATE OR2_MAC_HOST=1 OR2_IOS=1 OR2_IOS_TOUCH=1)
@@ -84,7 +84,7 @@ target_include_directories(OutRunIOS PRIVATE source "${OR2_MAC_SOURCE}")
 target_compile_options(OutRunIOS PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 # The Xcode generator drops that OBJCXX condition (the .mm files build without ARC there).
 # The haptics keep Core Haptics objects the system returns autoreleased: ARC by file.
-set_source_files_properties(source/touch_haptics.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+set_source_files_properties(source/touch_haptics.mm source/touch_input.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 # SDL runs the game's main() from its UIApplication (SDL_main, SDL2main).
 set_source_files_properties("${OR2_MAC_SOURCE}/main.cpp" PROPERTIES COMPILE_OPTIONS "-include;SDL_main.h")
 target_link_libraries(OutRunIOS PRIVATE outrun_ios_metal outrun_ps5_platform SDL2::SDL2main SDL2::SDL2

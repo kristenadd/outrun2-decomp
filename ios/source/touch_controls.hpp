@@ -14,7 +14,9 @@
 // OR2_IOS_TOUCH=2 shows them even with a controller (testing: the simulator
 // always has a virtual one).
 #include "input/dual_sense.hpp"
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 struct SDL_Renderer;
 namespace outrun::ios::touch {
 // Touch play is available (iPhone / iPad, not turned off).
@@ -40,6 +42,17 @@ void haptics_tick();
 // Touch diagnostics line (printf format, ends with \n): stderr under OR2_TRACE, and always
 // Library/Caches/touch.log in the app's container.
 void tlog(const char* fmt,...) __attribute__((format(printf,1,2)));
+// Touches from UIKit (touch_input.mm): every touch event of the app's windows, in
+// order, each touch with its own serial from Began to Ended / Cancelled; x, y are
+// fractions of the window (0..1). input_install swizzles -[UIWindow sendEvent:] once.
+enum class TouchPhase : std::uint8_t {Began,Moved,Ended,Cancelled};
+struct TouchEvent {std::uint64_t serial{};TouchPhase phase{};float x{},y{};};
+void input_install();
+bool input_installed();
+void input_drain(std::vector<TouchEvent>& out);
+std::size_t input_live();
+// Each pad sample (stall_watch.mm): a watcher logs the game thread's stack when samples stop.
+void stall_watch_sample();
 // The window's safe area as fractions of the screen (touch_safe_area.mm).
 struct Insets {float left{},right{},top{},bottom{};};
 Insets safe_area();
