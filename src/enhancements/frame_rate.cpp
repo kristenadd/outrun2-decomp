@@ -35,8 +35,15 @@ void restore_preserved(){
     }
 }
 }
+namespace {std::uint32_t g_frame_ticks=1;float g_panel_hz=60.f;FramePacingHook g_pacing{};unsigned g_paced=1;}
+void set_frame_pacing_hook(FramePacingHook hook){g_pacing=hook;g_paced=1;}
+void pace_frames(unsigned refreshes){if(refreshes!=g_paced){g_paced=refreshes;if(g_pacing)g_pacing(refreshes);}}
+std::uint32_t frame_ticks(){return g_frame_ticks;}
+float panel_hz(){return g_panel_hz;}
+void set_panel_hz(float hz){if(hz>=30.f&&hz<=240.f)g_panel_hz=hz;}
 std::uint32_t display_rate(){return state().rate;}
 void set_display_rate(std::uint32_t rate){
+    g_frame_ticks=rate>0u&&rate<60u?60u/rate:1u;   // 30 fps: two ticks per frame
     auto& s=state();
     if(rate<=60u){display_before_tick();s.replays.clear();rate=60u;}
     restore_preserved();

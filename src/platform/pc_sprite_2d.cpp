@@ -730,6 +730,7 @@ void pc_sprite_pool_display_428170(PcSprite2dState& s,PcD3D9Device& d,driving::P
             const auto h=layer*FrontendSprites::Slots+slot;
             const auto& in=inst[h];
             if(!in.allocated||!in.visible)continue;
+            if(pool.only_bank&&(in.token>>16)!=pool.only_bank)continue;   // port: FrontendSprites::only_bank
             ++seen;
             s.id_7551b4=in.id_2c;
             const auto root=pc_sprani_scene_root(s,in.token);

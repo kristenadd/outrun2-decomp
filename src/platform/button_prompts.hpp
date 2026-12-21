@@ -28,7 +28,9 @@
 #include <string>
 #include <vector>
 namespace outrun::platform {
-enum class ButtonPromptStyle : std::uint8_t { Keyboard, Xbox, PlayStation, Switch };
+// Cabinet: the Arcade1Up wheel cabinet's own controls (Android), art made by
+// tools/button_prompts/cabinet_icons.swift into textures/load/Cabinet.
+enum class ButtonPromptStyle : std::uint8_t { Keyboard, Xbox, PlayStation, Switch, Cabinet };
 // Set by the platform layer every input sample (any thread).
 void button_prompts_set_style(ButtonPromptStyle);
 // The style in effect (OR2_BUTTON_PROMPTS overrides the controller).

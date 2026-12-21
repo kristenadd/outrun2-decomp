@@ -43,7 +43,9 @@ bool SdlDisplay::open(unsigned w,unsigned h,std::string& error){
     window_=SDL_CreateWindow(title&&*title?title:"OutRun 2006 macOS",wx,wy,ww,wh,window_flags);
     if(!window_){error=SDL_GetError();return false;}
     SDL_SetHint(SDL_HINT_RENDER_DRIVER,"metal");
-    renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
+    // OR2_HOST_UNTHROTTLED (host runs, e.g. recording the shader list): no vsync, no frame spacing.
+    static const bool unthrottled=std::getenv("OR2_HOST_UNTHROTTLED")!=nullptr;
+    renderer_=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|(unthrottled?0u:SDL_RENDERER_PRESENTVSYNC));
     SDL_RendererInfo info{};
     if(renderer_&&(SDL_GetRendererInfo(renderer_,&info)<0||!info.name||std::string(info.name)!="metal")){
         error="SDL did not create the required Metal renderer";return false;
@@ -156,7 +158,8 @@ bool SdlDisplay::present(std::string& error){
     if(next_frame_==std::chrono::steady_clock::time_point{})next_frame_=now;
     next_frame_+=frame_period;
     if(now>next_frame_)next_frame_=now;
-    std::this_thread::sleep_until(next_frame_);
+    static const bool unthrottled=std::getenv("OR2_HOST_UNTHROTTLED")!=nullptr;
+    if(!unthrottled)std::this_thread::sleep_until(next_frame_);
     return true;
 }
 }

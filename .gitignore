@@ -26,6 +26,7 @@ __pycache__/
 *.bik
 *.ogg
 *.dds
+*.ktx
 !ps5/sce_sys/*.dds
 *.at9
 Cache/
@@ -42,3 +43,8 @@ retail-root.txt
 
 # Work files (notes, reports, scratch): never committed
 work/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/.cxx/
+android/local.properties

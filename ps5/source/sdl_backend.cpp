@@ -71,13 +71,25 @@ void SdlDisplay::quad(const std::array<platform::MeshPreviewVertex,4>& v,SDL_Tex
     require_sdl(SDL_RenderGeometry(renderer_,texture,vertices,4,indices,6)==0);
 }
 void SdlDisplay::rgba(const void* key,const std::uint8_t* bytes,unsigned w,unsigned h,int x,int y,int width,int height){
+    // The PC frame / the movie are opaque: the PC frame's alpha is the glare's per-material
+    // exposure (0 on the sky and much scenery), not coverage, so it is not blended.
     auto* texture=upload(key,bytes,w,h,true);const SDL_Rect rect{x,y,width,height};
+    require_sdl(SDL_SetTextureBlendMode(texture,SDL_BLENDMODE_NONE)==0);
     require_sdl(SDL_RenderCopy(renderer_,texture,nullptr,&rect)==0);
 }
 bool SdlDisplay::present(std::string& error){
-#ifdef OR2_PS5_HOST_TEST
-    // Capture the composed image, including the native 3D and frontend layers.
-    if(const char* dir=std::getenv("OR2_PS5_SCREENSHOT_DIR")){
+#if defined(OR2_PS5_HOST_TEST)||defined(OR2_ANDROID)
+    // Capture the composed image, including the native 3D and frontend layers
+    // (Android: every OR2_PS5_SCREENSHOT_EVERY-th frame, default 120).
+    static const unsigned every=[]{const char* v=std::getenv("OR2_PS5_SCREENSHOT_EVERY");
+#ifdef OR2_ANDROID
+        return v?std::max(1u,unsigned(std::atoi(v))):120u;
+#else
+        return v?std::max(1u,unsigned(std::atoi(v))):1u;
+#endif
+    }();
+    static unsigned presented=0;
+    if(const char* dir=std::getenv("OR2_PS5_SCREENSHOT_DIR");dir&&++presented%every==0u){
         static unsigned frame=0;
         std::filesystem::create_directories(dir);
         auto* surface=SDL_CreateRGBSurfaceWithFormat(0,int(width_),int(height_),32,SDL_PIXELFORMAT_RGBA32);

@@ -84,14 +84,34 @@ namespace {
 // rare large-argument path; |x| >= 2^63 leaves ST0 unchanged (C2=1).
 constexpr std::uint64_t kPi66Hi=0x3ull;                     // pi66/2 = (kPi66Hi:kPi66Lo) * 2^-65,
 constexpr std::uint64_t kPi66Lo=0x243F6A8885A308D3ull;      // 0x3243F6A8885A308D3 = 0xC90FDAA22168C234C/4
+#ifdef __SIZEOF_INT128__
+using u128=unsigned __int128;
+#else
+// 32-bit targets (armeabi-v7a) have no __int128: the few operations used below, on two 64-bit words.
+struct u128 {
+    std::uint64_t hi{},lo{};
+    constexpr u128()=default;
+    constexpr u128(std::uint64_t v):lo(v){}
+    constexpr u128(std::uint64_t h,std::uint64_t l):hi(h),lo(l){}
+    explicit operator std::uint64_t()const{return lo;}
+    friend u128 operator|(u128 a,u128 b){return {a.hi|b.hi,a.lo|b.lo};}
+    friend u128 operator&(u128 a,u128 b){return {a.hi&b.hi,a.lo&b.lo};}
+    friend u128 operator<<(u128 a,int n){if(!n)return a;if(n>=64)return {a.lo<<(n-64),0};return {(a.hi<<n)|(a.lo>>(64-n)),a.lo<<n};}
+    friend u128 operator>>(u128 a,int n){if(!n)return a;if(n>=64)return {0,a.hi>>(n-64)};return {a.hi>>n,(a.lo>>n)|(a.hi<<(64-n))};}
+    friend u128 operator-(u128 a,u128 b){return {a.hi-b.hi-(a.lo<b.lo?1u:0u),a.lo-b.lo};}
+    friend bool operator>=(u128 a,u128 b){return a.hi!=b.hi?a.hi>b.hi:a.lo>=b.lo;}
+    friend bool operator>(u128 a,u128 b){return a.hi!=b.hi?a.hi>b.hi:a.lo>b.lo;}
+    u128& operator<<=(int n){return *this=*this<<n;}
+    u128& operator-=(u128 b){return *this=*this-b;}
+};
+#endif
 bool x87_reduce_large(double x,unsigned& quadrant,double& r_hi,double& r_lo){
-    using u128=unsigned __int128;
     const u128 P=(u128(kPi66Hi)<<64)|kPi66Lo;
     int e=0;const double m=std::frexp(std::fabs(x),&e);      // |x| = m*2^e, m in [0.5,1)
     const u128 mi=u128(std::uint64_t(std::ldexp(m,53)));     // |x| = mi*2^(e-53)
     int shift=e-53+65;                                       // |x|/(pi66/2) = mi*2^shift/P
     if(shift<0)return false;
-    u128 v=mi%P;unsigned q=unsigned(mi/P)&3u;
+    u128 v=mi;unsigned q=0;                                  // mi < 2^53 < P: mi % P == mi, mi / P == 0
     for(;shift>0;--shift){v<<=1;q=(q<<1)&3u;if(v>=P){v-=P;q=(q+1u)&3u;}}
     if(v>(P>>1)){v=P-v;q=(q+1u)&3u;r_hi=-1.0;}else r_hi=1.0;  // nearest multiple
     const double sign=r_hi;

@@ -69,7 +69,13 @@ inline void FrameProfile::frame_start(bool race,std::uint32_t mode){
         h.n=0;h.start=now;++h.number;h.mode=mode;
     }
     frame_start_one(race);
+#if defined(__arm__)&&!defined(__aarch64__)
+    // 32-bit ARM (Android on the Arcade1Up cabinet): no cheap counter, the zones' steady_clock reads
+    // are system calls (~12% of a race frame), so they run only for the live profile (OR2_HOST_LIVE).
+    platform::pc_perf_enabled()=race&&frame_profile_live();
+#else
     platform::pc_perf_enabled()=race;
+#endif
     auto& w=frame_profile_window();w.frame_start_one(race);
     if(w.frames>=300u){
         if(frame_profile_live()){frame_profile_report(stdout,w,14);platform::pc_perf_report(stdout,frames);std::fflush(stdout);}

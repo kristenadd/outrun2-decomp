@@ -16,6 +16,8 @@ constexpr u64 Button_StickL=outrun::ps5::StickL,Button_StickR=outrun::ps5::Stick
 bool application_initialize(std::string& error);
 void application_shutdown();
 bool application_running();
+// The game mode of the coming pad sample (the Arcade1Up cabinet maps its pedals by it).
+void application_set_game_mode(unsigned mode);
 void platform_sleep_ns(s64 ns);
 std::string application_home(int argc,char** argv);
 std::string application_retail_root();

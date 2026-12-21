@@ -52,7 +52,11 @@ bool present_frame(RendererImpl& r){
         {ProfileScope fence(profile_key(ProfileRenderer,0,ProfPcFence));r.device->end_frame();}
         // Diagnostics (OR2_TRACE): the device's live objects and their memory every 900 frames.
         {static const bool trace=std::getenv("OR2_TRACE")!=nullptr;static unsigned n=0;
-         if(trace&&++n%900u==0u)std::fprintf(stderr,"[d3d objects] frame %u:%s\n",n,r.device->object_bytes().c_str());}
+         if(trace&&++n%900u==0u){std::fprintf(stderr,"[d3d objects] frame %u:%s\n",n,r.device->object_bytes().c_str());
+#ifndef OR2_MAC_OPENGL
+             std::fprintf(stderr,"[metal memory] frame %u: %s\n",n,r.device->gpu_memory().c_str());
+#endif
+         }}
         if(rasterize)r.stats.last_gpu_ns=r.device->gpu_nanoseconds();
         if(rasterize)frame_profile().add(profile_key(ProfileRenderer,0,ProfPcGpu),r.stats.last_gpu_ns);
         r.device->count_only=false;
@@ -156,7 +160,8 @@ bool present_frame(RendererImpl& r){
             }
         }
         if(r.screen_hz_age++%120u==0u)r.screen_hz=screen_max_frames_per_second();   // the window may move to another screen
-        if(enhancements::display_rate()<=60u&&r.screen_hz>=100u){
+        static const bool unthrottled=std::getenv("OR2_HOST_UNTHROTTLED")!=nullptr;
+        if(!unthrottled&&enhancements::display_rate()<=60u&&r.screen_hz>=100u){
             const auto due=r.last_present+std::chrono::microseconds(16667);
             if(std::chrono::steady_clock::now()<due)std::this_thread::sleep_until(due);
         }

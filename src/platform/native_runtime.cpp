@@ -18,6 +18,7 @@
 #include "platform/frontend_stack.hpp"
 #include "platform/frontend_ui_resources.hpp"
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -4891,6 +4892,17 @@ std::uint32_t run_native_frame_loop(NativeRuntimeContext& c,const NativeRuntimeL
             enhancements::display_preserve(&race_lct,&race_lct,sizeof race_lct,"race lane prediction 7801A8");
             auto& world_lct=c.start_mode.scene_owner_course_world.prediction_storage();
             enhancements::display_preserve(&world_lct,&world_lct,sizeof world_lct,"course world lane prediction");}
+        // Port enhancement: below 60 fps, one tick per panel refresh since the last frame (at least
+        // frame_ticks(), at most 4); 417C7B tests the live mode for its one-tick modes.
+        if(const auto ticks=enhancements::frame_ticks();ticks>1u){
+            static auto last=std::chrono::steady_clock::now();const auto now=std::chrono::steady_clock::now();
+            const double refreshes=std::chrono::duration<double>(now-last).count()*double(enhancements::panel_hz());last=now;
+            const auto mode=c.mode_state.current;
+            const bool one_tick=mode==0x20u||mode==0x24u||mode==0x18u;   // 417C7B's one-tick modes: shown every refresh
+            enhancements::pace_frames(one_tick?1u:ticks);
+            fs.frame_ticks=std::uint32_t(std::clamp<long>(std::lround(refreshes),long(ticks),4l));
+            c.frame_state.mode_78026c=mode;
+        }else enhancements::pace_frames(1u);
         const auto result=driving::runtime_frame_step_417c7b(c.frame_state,fs);
         ++c.completed_frames;
         if(result.platform_wait_before_next_frame){

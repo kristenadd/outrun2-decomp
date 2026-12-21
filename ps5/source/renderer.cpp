@@ -166,8 +166,13 @@ bool append_start_loading(platform::FrontendPreviewPack& frontend,
 }
 // ---- frontend quads, shared by the deko3d renderer and the host_nro
 // compositor (same vertices on both) ----
+#ifdef OR2_ANDROID   // the Arcade1Up cabinet's 4:3 1280x960 panel (the layout follows the canvas aspect)
+constexpr std::uint32_t FramebufferWidth=1280u;
+constexpr std::uint32_t FramebufferHeight=960u;
+#else
 constexpr std::uint32_t FramebufferWidth=1280u;
 constexpr std::uint32_t FramebufferHeight=720u;
+#endif
 constexpr std::uint32_t FrontendTransformIndex=8u;
 constexpr std::uint32_t FrontendVerticesPerDraw=4u;
 // The SPRANI instance pool is drawn by the ported PC 2D renderer (428170 ->
@@ -302,6 +307,9 @@ struct RendererImpl {
     unsigned video_width{},video_height{},video_msaa{1};
     bool movie_visible{};
     bool start_loading_visible{};
+    bool loading_busy{};
+    bool loading_screen{};  // a loading screen the game draws (ps5_renderer_set_loading_screen)  // shaders still compiling behind START's loading picture (ps5_renderer_loading_busy)
+    bool precompiled{};   // the precompile list ran behind this START's loading picture
     std::uint32_t primary_frontend_scenes{};
     std::uint32_t primary_frontend_textures{};
 };
@@ -366,6 +374,8 @@ bool ps5_renderer_set_movie_frame(Ps5Renderer& renderer,const std::uint8_t* rgba
     if(rgba){r->movie_rgba.assign(rgba,rgba+std::size_t(width)*height*4u);r->movie_width=width;r->movie_height=height;}
     else{r->movie_rgba.clear();r->movie_width=r->movie_height=0;}
     return true;}
+bool ps5_renderer_loading_busy(Ps5Renderer& renderer){auto* impl=static_cast<RendererImpl*>(renderer.impl);return impl&&(impl->start_loading_visible||impl->loading_screen)&&impl->loading_busy;}
+void ps5_renderer_set_loading_screen(Ps5Renderer& renderer,bool up){if(auto* impl=static_cast<RendererImpl*>(renderer.impl))impl->loading_screen=up;}
 bool ps5_renderer_set_start_loading_visible(Ps5Renderer& renderer,bool visible){auto* impl=static_cast<RendererImpl*>(renderer.impl);if(!impl||(visible&&impl->stats.loading_scenes==0u))return false;impl->start_loading_visible=visible;return true;}
 bool ps5_renderer_set_start_loading_scene(Ps5Renderer& renderer,std::uint32_t scene){auto* impl=static_cast<RendererImpl*>(renderer.impl);if(!impl||scene>=impl->stats.loading_scenes)return false;if(impl->loading_scene_offset!=scene)impl->loading_frame=0;impl->loading_scene_offset=scene;return true;}
 bool ps5_renderer_set_frontend_token(Ps5Renderer& renderer,std::uint32_t token){auto* impl=static_cast<RendererImpl*>(renderer.impl);if(!impl)return false;if(!impl->primary_frontend_scenes)return true;for(std::size_t i=0;i<impl->primary_frontend_scenes;++i)if(impl->frontend.scenes[i].token==token){if(impl->frontend_scene_index!=i){++impl->stats.frontend_scene_changes;impl->frontend_frame=0.0f;impl->stats.frontend_animation_complete=0u;}impl->frontend_scene_index=i;initialize_frontend_stats(*impl);return true;}return false;}

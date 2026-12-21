@@ -75,6 +75,35 @@ bool texture_pack_decode(const std::filesystem::path& file,std::uint32_t width,s
 // request, replaced when the pack has the file (0: create the game's own).
 std::uint32_t texture_pack_scene_texture(PcD3D9Device&,const PcTextureFileRequest&);
 
+// ---------------------------------------------------------------- ASTC packs
+// Port feature: the game's own textures, pre-encoded as ASTC on a computer
+// (tools/host/astc_pack.cpp, with ARM's astcenc), so a device whose GPU reads
+// ASTC (Apple silicon, Mali) never decodes them to RGBA or keeps a CPU copy.
+//
+//   <game>/textures/load/[any folders/]<HASH>_<w>x<h>.ktx
+//
+// HASH and w x h name the original DDS exactly as for the .dds packs. The file
+// is KTX 1 (glInternalFormat COMPRESSED_RGBA_ASTC_<b>x<b>_KHR) at the original's
+// size, with its faces (1 or 6) and the mip chain the PMT loader asks D3DX for
+// (4 levels, or the full chain for cube maps), at least one level. A request
+// for more levels than the file holds uses the original instead.
+// OR2_ASTC=0 turns the pack off (for comparisons).
+struct AstcTexture {
+    std::uint32_t width{},height{},block_w{},block_h{},faces{},levels{};
+    std::vector<std::vector<std::vector<std::uint8_t>>> data;   // [face][level] ASTC blocks (16 bytes each)
+};
+// GL internal format of an ASTC LDR block size (0: not one of 4x4 / 5x5 / 6x6 / 8x8).
+std::uint32_t astc_gl_format(std::uint32_t block_w,std::uint32_t block_h);
+// Bytes of one level of w x h texels in b_w x b_h blocks.
+std::size_t astc_level_bytes(std::uint32_t w,std::uint32_t h,std::uint32_t block_w,std::uint32_t block_h);
+bool astc_ktx_write(const std::filesystem::path&,const AstcTexture&,std::string& error);
+// Reads at most max_levels levels (0: all).
+bool astc_ktx_read(const std::filesystem::path&,std::uint32_t max_levels,AstcTexture&,std::string& error);
+bool texture_pack_astc_enabled();
+// The number of .ktx files under <root>/textures/load (0: no ASTC pack).
+std::size_t texture_pack_astc_count(const std::string& root);
+std::filesystem::path texture_pack_find_astc(const std::string& root,std::uint32_t hash,std::uint32_t width,std::uint32_t height);
+
 struct PcSpriteBank;
 // 2D sprite banks: replacements decoded on a worker thread.
 class TexturePackUi {

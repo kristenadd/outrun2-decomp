@@ -32,6 +32,9 @@ public:
     void set_pipelined(bool on);
     std::uint64_t gpu_nanoseconds() const;
     std::string device_name() const;
+    bool supports_astc() const override;
+    // Diagnostics (OR2_TRACE): the device's Metal allocations by kind, in MB.
+    std::string gpu_memory() const;
     unsigned presentation_width() const;
     unsigned presentation_height() const;
     // Port enhancements (Options > Settings): the back buffer at any pixel

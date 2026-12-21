@@ -32,6 +32,9 @@ public:
     // only the +0 allocated word of each instance; all other instance fields
     // (status, token, frame...) keep their stale values like the PC pool.
     void clear_allocations();
+    // Port: when nonzero, the pool display (428170) draws only this SPRANI bank's sprites (the
+    // OUTRUN2SP menus' loading screen, bank 33: sprites left from the menu before it stay hidden).
+    std::uint32_t only_bank{};
     std::uint32_t create(std::uint32_t token,std::uint32_t layer,std::uint32_t mode,
                          std::int32_t first=-1,std::int32_t last=-1,
                          bool explicit_range=false,std::uint32_t pause_domain=0);

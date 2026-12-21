@@ -8,6 +8,17 @@
 
 #include "runtime/game_host.hpp"
 #include "platform/pc_scene_renderer.hpp"
+#ifdef OR2_ANDROID
+#define SDL_MAIN_HANDLED   // the entry is android/source/android_main.cpp's SDL_main
+#include "gl_api.hpp"
+#include "gl_d3d9.hpp"
+#include "gl_stream.hpp"
+#include "enhancements/frame_rate.hpp"
+#endif
+#include "platform/pc_glare.hpp"
+#include "platform/pc_render_flush.hpp"
+#include "platform/race_course_passes.hpp"
+#include "platform/race_particles.hpp"
 #include <memory>
 #include "platform_api.hpp"
 #include "input/runtime_adapter.hpp"
@@ -56,6 +67,8 @@ public:
     explicit Ps5Presenter(outrun::ps5_runtime::Ps5Renderer& r,rt::GameHost& host,outrun::platform::NativeRuntimeContext& context):r_(r),host_(host),context_(context){}
     bool set_start_loading_scene(std::uint32_t scene)override{return outrun::ps5_runtime::ps5_renderer_set_start_loading_scene(r_,scene);}
     bool set_start_loading_visible(bool v)override{return outrun::ps5_runtime::ps5_renderer_set_start_loading_visible(r_,v);}
+    bool loading_busy()const override{return outrun::ps5_runtime::ps5_renderer_loading_busy(r_);}
+    bool set_loading_screen(bool v)override{outrun::ps5_runtime::ps5_renderer_set_loading_screen(r_,v);return true;}
     bool set_frontend_visible(bool v)override{return outrun::ps5_runtime::ps5_renderer_set_frontend_visible(r_,v);}
     bool set_frontend_glyphs(const std::vector<outrun::platform::FrontendGlyph>& g)override{return outrun::ps5_runtime::ps5_renderer_set_frontend_glyphs(r_,g);}
     bool set_frontend_images(const std::vector<outrun::platform::FrontendListImage>& i)override{return outrun::ps5_runtime::ps5_renderer_set_frontend_images(r_,i);}
@@ -109,10 +122,38 @@ u64 dualsense_mapped(){u64 m=0;for(const auto& e:PadMap)m|=e.first;return m;}
 //   resolution=WxH      3D resolution: its height (480 .. 2160, default 2160); the width follows the aspect
 //   antialiasing=off    off, msaa2, msaa4 or fxaa
 // PS5 defaults (no options.ini key yet): 16:9 at 2160p.
+#ifdef OR2_ANDROID
+// Android (the Arcade1Up cabinet first): the PC's 4:3 at 640x480, an exact 2x of its 1280x960 panel,
+// for a Mali-G52 MC2.
+// Lowest quality by default: no reflections, glare, lens flare or pixel (table) fog.
+struct Options {bool reflections{false};outrun::enhancements::VideoSettings video=[]{outrun::enhancements::VideoSettings v{false,{640,480},outrun::enhancements::Antialiasing::Off};
+    v.glare=false;v.lens_flare=false;v.reflections=false;v.pixel_fog=false;v.particles=false;v.frame_rate=30;return v;}();} g_options;
+const char* const OptionsDefault=
+    "# OutRun 2006 Android options (edit and restart)\n"
+    "reflections=0\n"
+    "widescreen=0\n"
+    "resolution=640x480\n"
+    "antialiasing=off\n"
+    "glare=0\n"
+    "lens_flare=0\n"
+    "pixel_fog=0\n"
+    "particles=0\n"
+    "framerate=30\n";
+#else
 struct Options {bool reflections{true};outrun::enhancements::VideoSettings video{true,{3840,2160},outrun::enhancements::Antialiasing::Off};} g_options;
 const char* const OptionsDefault=
     "# OutRun 2006 PS5 options (edit and restart)\n"
     "reflections=1\n";
+#endif
+#ifdef OR2_ANDROID
+// Options > Settings picture effects (GLARE, LENS FLARE, REFLECTIONS, PIXEL FOG, PARTICLES), at
+// launch and whenever a row changes.
+void apply_effects(const outrun::enhancements::VideoSettings& v){
+    outrun::platform::g_pc_glare=v.glare;outrun::platform::g_pc_lens_flare=v.lens_flare;
+    outrun::platform::g_pc_pixel_fog=v.pixel_fog;outrun::platform::g_pc_particles=v.particles;
+    rt::cube_disabled()=!v.reflections;
+}
+#endif
 void load_options(){
     const std::string path=rt::home()+"/options.ini";
     std::FILE* f=std::fopen(path.c_str(),"rb");
@@ -127,6 +168,10 @@ void load_options(){
         else std::fprintf(stdout,"PS5 options: unsupported key %s\n",k.c_str());
     }
     std::fclose(f);
+#ifdef OR2_ANDROID   // picture effects as options.ini says (the Mac's apply_effects)
+    g_options.video.reflections=g_options.reflections;   // reflections= is read into g_options.reflections
+    apply_effects(g_options.video);
+#endif
     if(!g_options.reflections)rt::cube_disabled()=true;
 }
 // Touch-pad performance overlay, drawn by the native 2D flush (pc_screen.hpp).
@@ -216,9 +261,14 @@ int main(int argc,char** argv){
     // PS5-owned logs/saves/caches are separate from read-only PC data.
     try{rt::home()=application_home(argc,argv);}catch(const std::exception& e){
         std::fprintf(stderr,"PS5 application home: %s\n",e.what());return 1;}
-    // FRAME RATE default: 60 (options.ini overrides; 120 in Options > Settings).
+    // FRAME RATE default: 60 (options.ini overrides; 120 in Options > Settings). Android: 30.
+#ifndef OR2_ANDROID
     g_options.video.frame_rate=60u;
+#endif
     load_options();
+#ifdef OR2_GLES
+    outrun::ps5_runtime::gl_set_program_cache(rt::home()+"/shader_cache");   // compiled once, loaded afterwards
+#endif
     bool render_profile=false;
 #ifdef OR2_PS5_PAYLOAD
     // Fine renderer zones read steady_clock thousands of times per race frame.
@@ -253,7 +303,8 @@ int main(int argc,char** argv){
         paused=movie_clock.advance(std::chrono::steady_clock::now());
         if(paused)std::fprintf(stdout,"Title movie: resumed after window/scheduling pause\n");
         return movie_clock.elapsed();};
-    diag.read_pad=[&pad]{
+    diag.read_pad=[&pad,&diag]{
+        application_set_game_mode(diag.runtime?diag.runtime->mode_state.current:0u);
         padUpdate(&pad);
         rt::PadSnapshot p;
         p.held=to_pad(padGetButtons(&pad));p.down=to_pad(padGetButtonsDown(&pad));p.up=to_pad(padGetButtonsUp(&pad));
@@ -376,6 +427,19 @@ int main(int argc,char** argv){
     video.attach([&renderer](std::uint32_t w,std::uint32_t h,bool wide,unsigned msaa,bool fxaa){outrun::ps5_runtime::ps5_renderer_set_video(renderer,w,h,wide,msaa,fxaa);});
     outrun::enhancements::set_video_backend(&video);
 #endif
+#ifdef OR2_ANDROID
+    // FRAME RATE 30 (default) or 60. 30: two game ticks per frame, one per panel refresh since the
+    // last frame (frame_rate.hpp), shown every second refresh (swap interval 2), so the game keeps
+    // its speed. The cabinet's panel runs at 63.65 Hz, which SDL reports rounded.
+    {SDL_DisplayMode mode{};
+     if(SDL_GetCurrentDisplayMode(0,&mode)==0&&mode.refresh_rate>0)
+        outrun::enhancements::set_panel_hz(mode.refresh_rate==63||mode.refresh_rate==64?63.65f:float(mode.refresh_rate));}
+    video.set_effects(apply_effects,[]{return false;});   // the effect rows (no HD texture packs here)
+    outrun::enhancements::set_frame_pacing_hook([](unsigned refreshes){outrun::ps5_runtime::or2gl::set_swap_interval(int(refreshes));});
+    video.set_frame_rates({30,60});
+    std::fprintf(stderr,"[frame-rate] %u fps, %u ticks per frame in races, panel %.2f Hz\n",unsigned(video.current().frame_rate),
+        unsigned(outrun::enhancements::frame_ticks()),double(outrun::enhancements::panel_hz()));
+#endif
 #ifdef OR2_PS5_VULKAN
     // FRAME RATE 60 / 120 when the display opened at 120 Hz, applied at once
     // through the VideoOut flip rate.
@@ -384,6 +448,16 @@ int main(int argc,char** argv){
      else video.set_frame_rates({60});}
     std::fprintf(stderr,"[frame-rate] %u fps, display %u Hz\n",unsigned(outrun::enhancements::display_rate()),
         outrun::ps5_runtime::vulkan::Context::display_refresh());
+#endif
+#ifdef OR2_GLES
+    // Precompile list: the cabinet's own (every program built) and the one shipped in the APK
+    // (android/app/src/main/assets/shader_list.txt), compiled behind START's loading picture.
+    if(auto* gl=dynamic_cast<outrun::ps5_runtime::GlD3D9Device*>(outrun::ps5_runtime::ps5_renderer_pc_device(renderer))){
+        std::string shipped;
+        if(SDL_RWops* rw=SDL_RWFromFile("shader_list.txt","rb")){
+            const auto size=SDL_RWsize(rw);if(size>0){shipped.resize(std::size_t(size));SDL_RWread(rw,shipped.data(),1,shipped.size());}SDL_RWclose(rw);}
+        gl->set_program_list(rt::home()+"/shader_list.txt",shipped);
+    }
 #endif
     if(auto* pc_device=outrun::ps5_runtime::ps5_renderer_pc_device(renderer)){
         rt::attach_pc_scene(diag,context,retail,*pc_device);

@@ -1,5 +1,6 @@
 #include "gl_display.hpp"
 #include "platform/pc_dds.hpp"
+#include "gl_stream.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -13,8 +14,45 @@ out vec4 c;out vec2 uv;void main(){gl_Position=vec4(position,0,1);c=colour;uv=te
 constexpr const char* fragment=R"GLSL(#version 450
 in vec4 c;in vec2 uv;layout(binding=0) uniform sampler2D image;layout(location=0) out vec4 pixel;
 void main(){pixel=texture(image,uv)*c;})GLSL";
+#ifndef OR2_ANDROID
 void egl_require(bool ok,const char* op){if(!ok)throw std::runtime_error(std::string(op)+": EGL error "+std::to_string(eglGetError()));}
+#endif
 }
+#ifdef OR2_ANDROID
+GlDisplay::~GlDisplay(){
+#ifdef OR2_GL_THREADED
+    or2gl::stop();   // the render thread runs what was recorded; this thread holds the context again
+#endif
+    if(context_){
+        for(auto& [_,i]:images_)glDeleteTextures(1,&i.texture);
+        if(program_)glDeleteProgram(program_);if(vbo_)glDeleteBuffers(1,&vbo_);if(vao_)glDeleteVertexArrays(1,&vao_);
+        SDL_GL_DeleteContext(context_);
+    }
+    if(window_)SDL_DestroyWindow(window_);
+}
+bool GlDisplay::open(unsigned w,unsigned h,std::string& error){
+    try{
+        width_=w;height_=h;
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,2);
+        SDL_GL_SetAttribute(SDL_GL_RED_SIZE,8);SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,8);SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,8);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,0);SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE,0);SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1);
+        window_=SDL_CreateWindow("OutRun 2006",SDL_WINDOWPOS_UNDEFINED,SDL_WINDOWPOS_UNDEFINED,int(w),int(h),SDL_WINDOW_OPENGL|SDL_WINDOW_FULLSCREEN|SDL_WINDOW_SHOWN);
+        if(!window_)throw std::runtime_error(std::string("SDL window: ")+SDL_GetError());
+        context_=SDL_GL_CreateContext(window_);
+        if(!context_)throw std::runtime_error(std::string("GLES 3.2 context: ")+SDL_GetError());
+        SDL_GL_SetSwapInterval(1);
+        int aw=0,ah=0;SDL_GL_GetDrawableSize(window_,&aw,&ah);actual_width_=unsigned(aw);actual_height_=unsigned(ah);
+#ifdef OR2_GL_THREADED
+        // GL runs on a render thread from here (gl_stream.hpp); OR2_GL_THREAD=0 keeps it on this one.
+        if(const char* v=std::getenv("OR2_GL_THREAD");!(v&&*v=='0')){SDL_GL_MakeCurrent(window_,nullptr);or2gl::start(window_,context_);}
+#endif
+        program_=gl_program(vertex,fragment);glGenVertexArrays(1,&vao_);glGenBuffers(1,&vbo_);
+        std::fprintf(stdout,"GLES display: %s / %s / %s, %ux%u\n",glGetString(GL_VENDOR),glGetString(GL_RENDERER),glGetString(GL_VERSION),actual_width_,actual_height_);
+        gl_require("display initialization");return true;
+    }catch(const std::exception& e){error=e.what();return false;}
+}
+#else
 GlDisplay::~GlDisplay(){
     if(context_!=EGL_NO_CONTEXT){
         for(auto& [_,i]:images_)glDeleteTextures(1,&i.texture);
@@ -59,8 +97,12 @@ bool GlDisplay::open(unsigned w,unsigned h,std::string& error){
         gl_require("display initialization");return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }
+#endif
 void GlDisplay::clear(){
-    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,int(actual_width_),int(actual_height_));glClipControl(GL_LOWER_LEFT,GL_ZERO_TO_ONE);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,int(actual_width_),int(actual_height_));
+#ifndef OR2_GLES
+    glClipControl(GL_LOWER_LEFT,GL_ZERO_TO_ONE);
+#endif
     glDisable(GL_SCISSOR_TEST);glDisable(GL_DEPTH_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_CULL_FACE);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
     glEnable(GL_BLEND);glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);glBlendEquation(GL_FUNC_ADD);
@@ -115,7 +157,17 @@ bool GlDisplay::present(std::string& error){
             for(unsigned y=actual_height_;y-->0;)std::fwrite(pixels.data()+std::size_t(y)*actual_width_*3,actual_width_*3,1,file);std::fclose(file);
         }
 #endif
+#ifdef OR2_ANDROID
+        gl_require("frame presentation");
+#ifdef OR2_GL_THREADED
+        or2gl::swap_window(window_);or2gl::submit();   // the render thread presents it while the next frame is built
+#else
+        SDL_GL_SwapWindow(window_);
+#endif
+        return true;
+#else
         gl_require("frame presentation");egl_require(eglSwapBuffers(display_,surface_),"eglSwapBuffers");return true;
+#endif
     }catch(const std::exception& e){error=e.what();return false;}
 }
 }

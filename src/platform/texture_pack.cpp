@@ -17,9 +17,9 @@ std::mutex g_root_mutex;
 std::string g_root;
 std::string lower(std::string s){for(auto& c:s)c=char(std::tolower(static_cast<unsigned char>(c)));return s;}
 std::uint32_t rd32(const std::uint8_t* p){std::uint32_t v;std::memcpy(&v,p,4);return v;}
-bool style_folder(const std::string& l){return l=="keyboard"||l=="xbox"||l=="playstation"||l=="switch";}
+bool style_folder(const std::string& l){return l=="keyboard"||l=="xbox"||l=="playstation"||l=="switch"||l=="cabinet";}
 // The pack's files by lower-case file name, listed once per game folder.
-struct PackIndex { std::size_t files{},art_files{};std::map<std::string,std::vector<std::filesystem::path>> by_name; };
+struct PackIndex { std::size_t files{},art_files{};std::map<std::string,std::vector<std::filesystem::path>> by_name;std::map<std::string,std::filesystem::path> astc; };
 const PackIndex& pack_index(const std::string& root){
     static std::mutex m;static std::map<std::string,PackIndex> cache;
     std::lock_guard<std::mutex> lock(m);
@@ -33,13 +33,14 @@ const PackIndex& pack_index(const std::string& root){
                 for(const auto& f:std::filesystem::directory_iterator(e.path(),ec))
                     if(lower(f.path().filename().string())=="load"&&f.is_directory(ec))base=f.path();
         if(!base.empty())
-            for(auto r=std::filesystem::recursive_directory_iterator(base,std::filesystem::directory_options::skip_permission_denied,ec);
+            for(auto r=std::filesystem::recursive_directory_iterator(base,std::filesystem::directory_options::skip_permission_denied|std::filesystem::directory_options::follow_directory_symlink,ec);
                 !ec&&r!=std::filesystem::recursive_directory_iterator();r.increment(ec))
-                if(r->is_regular_file(ec)&&lower(r->path().extension().string())==".dds"){
+                if(r->is_regular_file(ec)&&lower(r->path().extension().string())==".ktx")it->second.astc.emplace(lower(r->path().filename().string()),r->path());
+                else if(r->is_regular_file(ec)&&lower(r->path().extension().string())==".dds"){
                     it->second.by_name[lower(r->path().filename().string())].push_back(r->path());++it->second.files;
                     bool prompt=false;for(const auto& part:std::filesystem::relative(r->path(),base,ec))prompt|=style_folder(lower(part.string()));
                     if(!prompt)++it->second.art_files;}
-        if(texture_pack_trace())std::fprintf(stderr,"[tex] %zu pack textures under %s\n",it->second.files,
+        if(texture_pack_trace())std::fprintf(stderr,"[tex] %zu pack textures, %zu ASTC textures under %s\n",it->second.files,it->second.astc.size(),
                                              base.empty()?"(no textures/load)":base.string().c_str());
     }
     return it->second;
@@ -99,6 +100,74 @@ std::filesystem::path texture_pack_find(const std::string& root,const std::strin
         if(rank>best_rank){best=&f;best_rank=rank;}
     }
     return best?*best:std::filesystem::path{};
+}
+std::uint32_t astc_gl_format(std::uint32_t bw,std::uint32_t bh){
+    if(bw!=bh)return 0;
+    switch(bw){case 4:return 0x93B0u;case 5:return 0x93B2u;case 6:return 0x93B4u;case 8:return 0x93B7u;default:return 0;}
+}
+std::size_t astc_level_bytes(std::uint32_t w,std::uint32_t h,std::uint32_t bw,std::uint32_t bh){
+    return std::size_t((w+bw-1)/bw)*((h+bh-1)/bh)*16u;
+}
+namespace {
+constexpr std::uint8_t KtxId[12]{0xAB,'K','T','X',' ','1','1',0xBB,'\r','\n',0x1A,'\n'};
+void put32(std::vector<std::uint8_t>& v,std::uint32_t x){for(int k=0;k<4;++k)v.push_back(std::uint8_t(x>>(8*k)));}
+}
+bool astc_ktx_write(const std::filesystem::path& file,const AstcTexture& t,std::string& error){
+    const auto gl=astc_gl_format(t.block_w,t.block_h);
+    if(!gl||!t.width||!t.height||(t.faces!=1&&t.faces!=6)||!t.levels||t.data.size()!=t.faces){error="bad ASTC texture";return false;}
+    std::vector<std::uint8_t> v(KtxId,KtxId+12);
+    put32(v,0x04030201u);put32(v,0);put32(v,1);put32(v,0);put32(v,gl);put32(v,0x1908u);   // endianness, type, type size, format, internal, base (RGBA)
+    put32(v,t.width);put32(v,t.height);put32(v,0);put32(v,0);put32(v,t.faces);put32(v,t.levels);put32(v,0);
+    for(std::uint32_t l=0;l<t.levels;++l){
+        const auto n=astc_level_bytes(std::max(1u,t.width>>l),std::max(1u,t.height>>l),t.block_w,t.block_h);
+        put32(v,std::uint32_t(n));   // KTX 1: a cube's imageSize is one face's
+        for(std::uint32_t f=0;f<t.faces;++f){
+            if(t.data[f].size()<=l||t.data[f][l].size()!=n){error="ASTC level "+std::to_string(l)+" size";return false;}
+            v.insert(v.end(),t.data[f][l].begin(),t.data[f][l].end());
+        }
+    }
+    const auto temp=file.string()+".part";
+    {std::ofstream out(temp,std::ios::binary);out.write(reinterpret_cast<const char*>(v.data()),std::streamsize(v.size()));if(!out){error="cannot write "+temp;return false;}}
+    std::error_code ec;std::filesystem::rename(temp,file,ec);
+    if(ec){error="cannot rename "+temp;return false;}
+    return true;
+}
+bool astc_ktx_read(const std::filesystem::path& file,std::uint32_t max_levels,AstcTexture& t,std::string& error){
+    t={};
+    std::ifstream in(file,std::ios::binary|std::ios::ate);
+    if(!in){error="cannot read";return false;}
+    const auto size=std::size_t(in.tellg());
+    if(size<64||size>(std::size_t(256)<<20)){error="bad size";return false;}
+    std::vector<std::uint8_t> b(size);in.seekg(0);in.read(reinterpret_cast<char*>(b.data()),std::streamsize(size));
+    if(!in||std::memcmp(b.data(),KtxId,12)!=0||rd32(b.data()+12)!=0x04030201u){error="not a little-endian KTX 1 file";return false;}
+    const std::uint32_t gl=rd32(b.data()+28);
+    std::uint32_t block=0;for(std::uint32_t k:{4u,5u,6u,8u})if(astc_gl_format(k,k)==gl)block=k;
+    if(!block){error="not an ASTC 4x4/5x5/6x6/8x8 KTX";return false;}
+    t.block_w=t.block_h=block;t.width=rd32(b.data()+36);t.height=rd32(b.data()+40);
+    t.faces=rd32(b.data()+52);const std::uint32_t levels=rd32(b.data()+56),kv=rd32(b.data()+60);
+    if(!t.width||!t.height||rd32(b.data()+44)||rd32(b.data()+48)||(t.faces!=1&&t.faces!=6)||!levels){error="unsupported KTX layout";return false;}
+    t.levels=max_levels?std::min(levels,max_levels):levels;
+    std::size_t at=64+std::size_t(kv);
+    t.data.assign(t.faces,{});
+    for(std::uint32_t l=0;l<t.levels;++l){
+        if(at+4>size){error="short file";return false;}
+        const std::size_t n=rd32(b.data()+at);at+=4;
+        if(n!=astc_level_bytes(std::max(1u,t.width>>l),std::max(1u,t.height>>l),block,block)||at+n*t.faces>size){error="level "+std::to_string(l)+" size";return false;}
+        for(std::uint32_t f=0;f<t.faces;++f){t.data[f].emplace_back(b.begin()+std::ptrdiff_t(at),b.begin()+std::ptrdiff_t(at+n));at+=n;}
+    }
+    return true;
+}
+bool texture_pack_astc_enabled(){
+    static const bool on=[]{const char* v=std::getenv("OR2_ASTC");return !(v&&*v=='0');}();
+    return on;
+}
+std::size_t texture_pack_astc_count(const std::string& root){return pack_index(root).astc.size();}
+std::filesystem::path texture_pack_find_astc(const std::string& root,std::uint32_t hash,std::uint32_t width,std::uint32_t height){
+    if(root.empty())return {};
+    char name[48];std::snprintf(name,sizeof name,"%x_%ux%u.ktx",hash,width,height);
+    const auto& index=pack_index(root);
+    const auto it=index.astc.find(name);
+    return it==index.astc.end()?std::filesystem::path{}:it->second;
 }
 bool texture_pack_decode(const std::filesystem::path& file,std::uint32_t width,std::uint32_t height,unsigned max_scale,
                          unsigned levels,TexturePackImage& out,std::string& note){

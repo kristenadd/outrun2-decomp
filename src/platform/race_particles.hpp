@@ -104,6 +104,9 @@ void particles_init_41bbf0(PcParticleContext&);
 void particles_tire_reset_41fb10_41c420(PcParticleContext&);
 void particles_control_41bc60(PcParticleContext&);
 void particles_display_41bd10(PcParticleContext&);
+// Port option PARTICLES (options.ini particles=, Options > Settings): false skips the particle
+// effects (sparks, smoke, spray, screen flashes: 418490) and keeps the tyre marks.
+inline bool g_pc_particles=true;
 // Parts (exposed for the probes).
 std::uint32_t particles_get_work_418420(PcParticleContext&,std::uint32_t id);   // VM entry, measured
 void particles_born_418350(PcParticleContext&,std::uint32_t particle);

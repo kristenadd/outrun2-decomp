@@ -41,7 +41,7 @@ struct VideoSettings {
     // Picture effects (VideoBackend::effects_available): glare (bloom), the sun's lens
     // flare, the car's reflection cube, the PC's DX/FOG table fog, and the hi-res
     // texture pack scale cap (0 = off; applies at the next launch).
-    bool glare{true},lens_flare{true},reflections{true},pixel_fog{true};
+    bool glare{true},lens_flare{true},reflections{true},pixel_fog{true},particles{true};
     std::uint32_t hd_textures{4};
 };
 

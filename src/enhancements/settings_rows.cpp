@@ -28,7 +28,7 @@ constexpr int arrow_x=310,arrow_up_y=int(field_y)-14,arrow_down_dy=2;
 constexpr std::uint32_t LabelFont=9;
 constexpr float LabelScaleX=1.f,LabelScaleY=1.1f,LabelX=-152,LabelY=-9;   // 4D7440 formats text rows at -150, -7
 
-enum class Option { Timer, Aspect, Resolution, Antialiasing, FrameRate, StereoDepth, Glare, LensFlare, Reflections, PixelFog, HdTextures };
+enum class Option { Timer, Aspect, Resolution, Antialiasing, FrameRate, StereoDepth, Glare, LensFlare, Reflections, PixelFog, Particles, HdTextures };
 struct Rows {
     std::vector<Option> options;
     VideoSettings edit;
@@ -45,13 +45,13 @@ std::vector<Option> available(const VideoBackend& b){
     if(b.antialiasing_modes().size()>1)o.push_back(Option::Antialiasing);
     if(b.frame_rates().size()>1)o.push_back(Option::FrameRate);
     if(b.stereo_depths()>0)o.push_back(Option::StereoDepth);
-    if(b.effects_available())for(auto e:{Option::Glare,Option::LensFlare,Option::Reflections,Option::PixelFog})o.push_back(e);
+    if(b.effects_available())for(auto e:{Option::Glare,Option::LensFlare,Option::Reflections,Option::PixelFog,Option::Particles})o.push_back(e);
     if(b.hd_textures_available())o.push_back(Option::HdTextures);
     return o;
 }
 // The On / Off rows' settings (null: another row).
 bool* flag(VideoSettings& s,Option o){
-    return o==Option::Glare?&s.glare:o==Option::LensFlare?&s.lens_flare:o==Option::Reflections?&s.reflections:o==Option::PixelFog?&s.pixel_fog:nullptr;}
+    return o==Option::Glare?&s.glare:o==Option::LensFlare?&s.lens_flare:o==Option::Reflections?&s.reflections:o==Option::PixelFog?&s.pixel_fog:o==Option::Particles?&s.particles:nullptr;}
 const bool* flag(const VideoSettings& s,Option o){return flag(const_cast<VideoSettings&>(s),o);}
 // HD TEXTURES: off and the pack scales worth offering (the packs are mostly 4x),
 // plus another scale options.ini set.
@@ -60,7 +60,7 @@ std::vector<std::uint32_t> hd_list(const VideoSettings& s){
     if(std::find(l.begin(),l.end(),s.hd_textures)==l.end()){l.push_back(s.hd_textures);std::sort(l.begin(),l.end());}
     return l;}
 const char* label(Option o){return o==Option::Glare?"GLARE":o==Option::LensFlare?"LENS FLARE":o==Option::Reflections?"REFLECTIONS":
-    o==Option::PixelFog?"PIXEL FOG":o==Option::HdTextures?"HD TEXTURES":o==Option::Timer?"TIMER":o==Option::Aspect?"ASPECT RATIO":o==Option::Resolution?"RESOLUTION":o==Option::FrameRate?"FRAME RATE":o==Option::StereoDepth?"3D DEPTH":"ANTI-ALIASING";}
+    o==Option::PixelFog?"PIXEL FOG":o==Option::Particles?"PARTICLES":o==Option::HdTextures?"HD TEXTURES":o==Option::Timer?"TIMER":o==Option::Aspect?"ASPECT RATIO":o==Option::Resolution?"RESOLUTION":o==Option::FrameRate?"FRAME RATE":o==Option::StereoDepth?"3D DEPTH":"ANTI-ALIASING";}
 // The choices of a row and the index of the edited value among them.
 std::vector<std::string> choices(const VideoBackend& b,const VideoSettings& s,Option o,int& index){
     std::vector<std::string> out;index=0;

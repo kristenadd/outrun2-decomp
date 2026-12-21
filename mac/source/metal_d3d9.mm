@@ -228,6 +228,22 @@ struct MetalD3D9Device::Impl {
         auto* o=owner.object(handle);if(!o||o->kind!=5)return nil;
         if(auto it=textures.find(handle);it!=textures.end())return it->second;
         const auto& d=o->texture;require(!d.faces.empty()&&!d.faces[0].empty(),"Empty D3D9 texture");
+        if(!o->astc.empty()){   // ASTC pack texture (texture_pack.hpp): the blocks as they are, no CPU copy kept
+            const unsigned b=o->astc_block;
+            const MTLPixelFormat pf=b==4?MTLPixelFormatASTC_4x4_LDR:b==5?MTLPixelFormatASTC_5x5_LDR:b==6?MTLPixelFormatASTC_6x6_LDR:MTLPixelFormatASTC_8x8_LDR;
+            auto td=[MTLTextureDescriptor new];td.textureType=d.cube?MTLTextureTypeCube:MTLTextureType2D;
+            td.width=d.faces[0][0].width;td.height=d.faces[0][0].height;td.mipmapLevelCount=d.levels;
+            td.pixelFormat=pf;td.storageMode=MTLStorageModeShared;td.usage=MTLTextureUsageShaderRead;
+            id<MTLTexture> t=[device newTextureWithDescriptor:td];require(t!=nil,"Cannot allocate Metal ASTC texture");
+            for(unsigned face=0;face<o->astc.size();++face)for(unsigned level=0;level<o->astc[face].size()&&level<d.levels;++level){
+                const auto& size=d.faces[face][level];const auto& data=o->astc[face][level];
+                const std::size_t row=std::size_t((size.width+b-1)/b)*16u,image=row*((size.height+b-1)/b);
+                require(data.size()==image,"Invalid ASTC texture level");
+                [t replaceRegion:MTLRegionMake2D(0,0,size.width,size.height) mipmapLevel:level slice:face withBytes:data.data() bytesPerRow:row bytesPerImage:image];
+            }
+            std::vector<std::vector<std::vector<std::uint8_t>>>().swap(o->astc);
+            textures.emplace(handle,t);return t;
+        }
         auto td=[MTLTextureDescriptor new];td.textureType=d.cube?MTLTextureTypeCube:MTLTextureType2D;
         td.width=d.faces[0][0].width;td.height=d.faces[0][0].height;td.mipmapLevelCount=d.levels;
         td.pixelFormat=MTLPixelFormatRGBA8Unorm;td.storageMode=MTLStorageModeShared;
@@ -510,6 +526,26 @@ unsigned MetalD3D9Device::presentation_width()const{return unsigned(metal_->back
 unsigned MetalD3D9Device::presentation_height()const{return unsigned(metal_->back.height);}
 std::uint64_t MetalD3D9Device::gpu_nanoseconds()const{return metal_->gpu_ns;}
 std::string MetalD3D9Device::device_name()const{return metal_->device.name.UTF8String;}
+bool MetalD3D9Device::supports_astc()const{static const bool astc=[d=metal_->device]{return bool([d supportsFamily:MTLGPUFamilyApple2]);}();return astc;}
+std::string MetalD3D9Device::gpu_memory()const{
+    const auto& m=*metal_;const auto mb=[](double b){return b/1048576.0;};
+    const auto tex=[](id<MTLTexture> t)->double{return t?double(t.allocatedSize):0.0;};
+    const auto buf=[](id<MTLBuffer> b)->double{return b?double(b.allocatedSize):0.0;};
+    double textures=0,targets=0,depths=0,buffers=0,arena=0,frame=0;unsigned nt=0,nrt=0;
+    for(const auto& [h,t]:m.textures){const double a=tex(t);auto* o=const_cast<MetalD3D9Device*>(this)->object(h);
+        if(o&&o->format){targets+=a;++nrt;}else{textures+=a;++nt;}}
+    for(const auto& [h,t]:m.depths)depths+=tex(t);
+    for(const auto& [h,b]:m.buffers)buffers+=buf(b);
+    for(const auto& b:m.vertex_buffers)arena+=buf(b);
+    for(const auto& b:m.spare_vertex_buffers)arena+=buf(b);
+    frame=tex(m.back)+tex(m.back_depth)+tex(m.msaa_colour)+tex(m.msaa_depth)+tex(m.scene_copy)+tex(m.scene_resolve)
+         +buf(m.readback_staging)+buf(m.spare_staging)+buf(m.visibility)+buf(m.spare_visibility);
+    for(const auto& t:m.presents)frame+=tex(t);
+    char s[400];std::snprintf(s,sizeof s,"device %.0f MB | textures %.0f (%u) | created-empty textures %.0f (%u) | depth surfaces %.0f (%zu) | geometry %.0f (%zu) | vertex arena %.0f (%zu+%zu) | frame targets %.0f (back %lux%lu) | pipelines %zu",
+        mb(double(m.device.currentAllocatedSize)),mb(textures),nt,mb(targets),nrt,mb(depths),m.depths.size(),mb(buffers),m.buffers.size(),mb(arena),m.vertex_buffers.size(),m.spare_vertex_buffers.size(),
+        mb(frame),(unsigned long)(m.back?m.back.width:0),(unsigned long)(m.back?m.back.height:0),m.pipelines.size());
+    return s;
+}
 // The pass ends only when a target really changes (the PC sets the same one again and again).
 void MetalD3D9Device::set_render_target(std::uint32_t i,std::uint32_t h){if(h!=colour_target_)metal_->finish_encoder();PcSoftD3D9Device::set_render_target(i,h);}
 void MetalD3D9Device::set_depth_stencil_surface(std::uint32_t h){if(h!=depth_target_)metal_->finish_encoder();PcSoftD3D9Device::set_depth_stencil_surface(h);}
@@ -609,7 +645,8 @@ std::uint8_t* MetalD3D9Device::lock(std::uint32_t h,std::uint32_t offset,std::ui
 void MetalD3D9Device::unlock_rect(std::uint32_t h){
     metal_->drain();metal_->finish();PcSoftD3D9Device::unlock_rect(h);auto* s=object(h);if(!s||!s->parent)return;
     auto found=metal_->textures.find(s->parent);if(found==metal_->textures.end())return;
-    const auto* parent=object(s->parent);const auto& data=parent->rgba[s->face][s->level];
+    const auto* parent=object(s->parent);if(!parent||s->face>=parent->rgba.size()||s->level>=parent->rgba[s->face].size())return;
+    const auto& data=parent->rgba[s->face][s->level];
     [found->second replaceRegion:MTLRegionMake2D(0,0,s->width,s->height) mipmapLevel:s->level slice:s->face withBytes:data.data() bytesPerRow:std::size_t(s->width)*4 bytesPerImage:data.size()];
 }
 void MetalD3D9Device::clear(std::uint32_t flags,std::uint32_t c,float z,std::uint32_t s){

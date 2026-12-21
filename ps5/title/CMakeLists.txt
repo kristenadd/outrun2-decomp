@@ -34,7 +34,7 @@ set(OR2_PS5_SOURCES
     ../source/main.cpp "${OR2_ROOT}/src/input/dual_sense.cpp" "${OR2_ROOT}/src/input/runtime_adapter.cpp"
     ../source/platform_api.cpp ../source/renderer.cpp ../source/sdl_backend.cpp ../source/audio.cpp ../source/setup_display.cpp)
 if(OR2_PS5_OPENGL)
-    list(APPEND OR2_PS5_SOURCES ../source/gl_api.cpp ../source/gl_display.cpp ../source/gl_d3d9.cpp)
+    list(APPEND OR2_PS5_SOURCES ../source/gl_api.cpp ../source/gl_display.cpp ../source/gl_d3d9.cpp ../source/gl_stream.cpp)
 endif()
 set(OR2_PS5_VK_SOURCES ../source/vk_api.cpp ../source/vk_context.cpp ../source/vk_display.cpp ../source/vk_d3d9.cpp)
 # Vulkan's sType-first aggregate initialization zeroes every remaining field.
@@ -53,7 +53,7 @@ if(OR2_PS5_OPENGL)
     find_program(OR2_PYTHON python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
     set(OR2_GL_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/pc_gl_shaders.hpp")
     add_custom_command(OUTPUT "${OR2_GL_HEADER}" COMMAND "${OR2_PYTHON}" "${OR2_ROOT}/tools/embed_ps5_shaders.py" "${OR2_GL_HEADER}"
-        DEPENDS "${OR2_ROOT}/tools/embed_ps5_shaders.py" "${OR2_ROOT}/ps5/shaders/pc_ffp_fsh.glsl" "${OR2_ROOT}/ps5/shaders/pc_ps11_uber_fsh.glsl" "${OR2_ROOT}/ps5/shaders/pc_ps14_uber_fsh.glsl")
+        DEPENDS "${OR2_ROOT}/tools/embed_ps5_shaders.py" "${OR2_ROOT}/ps5/shaders/pc_ffp_fsh.glsl" "${OR2_ROOT}/ps5/shaders/pc_ps11_uber_fsh.glsl" "${OR2_ROOT}/ps5/shaders/pc_ps14_uber_fsh.glsl" "${OR2_ROOT}/switch/shaders/pc_vs_uber_vsh.glsl")
     target_sources(OutRun2006-PS5 PRIVATE "${OR2_GL_HEADER}")
     target_include_directories(OutRun2006-PS5 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(OutRun2006-PS5 PRIVATE OR2_PS5_OPENGL=1)

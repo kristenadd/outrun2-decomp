@@ -53,7 +53,7 @@ void GpuVideoBackend::apply(const VideoSettings& s){
     if(effects_push_){
         effects_push_(settings_);
         for(const auto& [k,v]:{std::pair<const char*,bool>{"glare",settings_.glare},{"lens_flare",settings_.lens_flare},
-                               {"reflections",settings_.reflections},{"pixel_fog",settings_.pixel_fog}})
+                               {"reflections",settings_.reflections},{"pixel_fog",settings_.pixel_fog},{"particles",settings_.particles}})
             values.push_back({k,v?"1":"0"});
         values.push_back({"hd_textures",std::to_string(settings_.hd_textures)});
     }
@@ -61,16 +61,16 @@ void GpuVideoBackend::apply(const VideoSettings& s){
 }
 bool GpuVideoBackend::parse_option(const std::string& key,const std::string& value,VideoSettings& s){
     if(key=="widescreen"){s.widescreen=std::strtoul(value.c_str(),nullptr,10)!=0;return true;}
-    if(key=="glare"||key=="lens_flare"||key=="reflections"||key=="pixel_fog"){
+    if(key=="glare"||key=="lens_flare"||key=="reflections"||key=="pixel_fog"||key=="particles"){
         const bool on=std::strtoul(value.c_str(),nullptr,10)!=0;
-        (key=="glare"?s.glare:key=="lens_flare"?s.lens_flare:key=="reflections"?s.reflections:s.pixel_fog)=on;return true;}
+        (key=="glare"?s.glare:key=="lens_flare"?s.lens_flare:key=="reflections"?s.reflections:key=="particles"?s.particles:s.pixel_fog)=on;return true;}
     if(key=="hd_textures"){const auto v=std::strtoul(value.c_str(),nullptr,10);if(v>16)return false;s.hd_textures=std::uint32_t(v);return true;}
     if(key=="timer"){s.race_timer=std::strtoul(value.c_str(),nullptr,10)!=0;return true;}
     if(key=="fit_screen"){s.fit_screen=std::strtoul(value.c_str(),nullptr,10)!=0;return true;}
     if(key=="resolution")return parse_resolution(value,s.resolution);
     if(key=="antialiasing")return parse_antialiasing(value,s.antialiasing);
     if(key=="stereo_depth"){const auto d=std::strtoul(value.c_str(),nullptr,10);if(d>9)return false;s.stereo_depth=std::uint32_t(d);return true;}
-    if(key=="framerate"){const auto r=std::strtoul(value.c_str(),nullptr,10);if(r!=60&&r!=90&&r!=120)return false;s.frame_rate=std::uint32_t(r);return true;}
+    if(key=="framerate"){const auto r=std::strtoul(value.c_str(),nullptr,10);if(r!=30&&r!=60&&r!=90&&r!=120)return false;/* 30: two ticks per frame (frame_rate.hpp), where offered */s.frame_rate=std::uint32_t(r);return true;}
     return false;
 }
 }

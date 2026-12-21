@@ -25,6 +25,7 @@ int forced_style(){
         if(s=="xbox")return int(ButtonPromptStyle::Xbox);
         if(s=="playstation"||s=="ps")return int(ButtonPromptStyle::PlayStation);
         if(s=="switch"||s=="nintendo")return int(ButtonPromptStyle::Switch);
+        if(s=="cabinet")return int(ButtonPromptStyle::Cabinet);
         return -1;
     }();
     return forced;
@@ -44,7 +45,8 @@ ButtonPromptStyle button_prompts_style(){
 }
 const char* button_prompts_style_name(ButtonPromptStyle s){
     switch(s){case ButtonPromptStyle::Xbox:return "Xbox";case ButtonPromptStyle::PlayStation:return "PlayStation";
-              case ButtonPromptStyle::Switch:return "Switch";default:return "Keyboard";}
+              case ButtonPromptStyle::Switch:return "Switch";case ButtonPromptStyle::Cabinet:return "Cabinet";
+              default:return "Keyboard";}
 }
 ButtonPromptStyle button_prompts_style_for_sdl_type(int t){
     // SDL_GameControllerType (SDL 2.24+): 1/2 Xbox 360/One, 3/4/7 PS3/PS4/PS5,
@@ -97,7 +99,8 @@ bool ButtonPrompts::apply(Slot& s,PcSpriteBank& b,PcD3D9Device& d,ButtonPromptSt
         std::string note;
         const auto file=texture_pack_find(s.root,s.stem,s.hash,s.width,s.height,button_prompts_style_name(style),keyboard);
         if(file.empty())note=std::string("no ")+button_prompts_style_name(style)+" file";
-        else have=texture_pack_decode(file,s.width,s.height,std::max(1u,hd),1,image,note);
+        // The cabinet's sheets are made at 2x for its 2x 2D canvas: kept at that without HD textures.
+        else have=texture_pack_decode(file,s.width,s.height,std::max(style==ButtonPromptStyle::Cabinet?2u:1u,hd),1,image,note);
         if(trace())std::fprintf(stderr,"[btn] %X %s: %s%s%s\n",s.hash,button_prompts_style_name(style),have?"from ":"",
                                 have||file.empty()?"":(file.string()+": ").c_str(),note.c_str());
     }

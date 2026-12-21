@@ -30,14 +30,14 @@ layout(binding=8) uniform samplerCube cube2;
 layout(binding=9) uniform samplerCube cube3;
 vec4 T[4];
 vec4 sample_cube(int s){
-    const vec3 c=T[misc[s].y&3].xyz;
+    vec3 c=T[misc[s].y&3].xyz;
     if(s==0)return texture(cube0,c);
     if(s==1)return texture(cube1,c);
     if(s==2)return texture(cube2,c);
     return texture(cube3,c);
 }
 vec4 sample_stage(int s){
-    const vec2 c=T[misc[s].y&3].xy;
+    vec2 c=T[misc[s].y&3].xy;
     if(s==0)return texture(tex0,c);
     if(s==1)return texture(tex1,c);
     if(s==2)return texture(tex2,c);
@@ -84,7 +84,7 @@ void main(){
     T[0]=in_t0;T[1]=in_t1;T[2]=in_t2;T[3]=in_t3;
     diffuse=in_d0;specular=in_d1;current=diffuse;temp=vec4(0.0);
     for(int s=0;s<4;++s){
-        const int cop=op[s].x,aop=op[s].w;
+        int cop=op[s].x,aop=op[s].w;
         if(cop<=1)break;
         texel=misc[s].z!=0?sample_stage(s):misc[s].w!=0?sample_cube(s):vec4(1.0);
         vec4 r=clamp(op_value(cop,arg_value(arg[s].z,s),arg_value(op[s].y,s),arg_value(op[s].z,s)),0.0,1.0);

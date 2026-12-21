@@ -2304,6 +2304,9 @@ struct PcRuntimeFrameServices417c7b {
     PcRuntimeTimingState417890* timing_state{};
     const PcRuntimeTimingServices417890* timing_services{};
     const PcRuntimeTickHooks417c7b* ticks{};   // null: the PC loop
+    // Port (frame_ticks, enhancements/frame_rate.hpp): ticks this frame runs outside the one-tick
+    // modes; 0 = the PC's count.
+    std::uint32_t frame_ticks{};
 };
 struct PcRuntimeFrameResult417c7b {
     std::uint32_t updates{};

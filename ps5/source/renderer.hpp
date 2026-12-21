@@ -84,6 +84,10 @@ bool ps5_renderer_set_frontend_visible(Ps5Renderer& renderer,bool visible);
 bool ps5_renderer_set_movie_frame(Ps5Renderer& renderer,const std::uint8_t* rgba,
                                      unsigned width,unsigned height);
 bool ps5_renderer_set_start_loading_visible(Ps5Renderer& renderer,bool visible);
+// Work still running behind START's loading picture (GLES: shaders compiling).
+bool ps5_renderer_loading_busy(Ps5Renderer& renderer);
+// A loading screen the game draws itself is up (the OUTRUN2SP menus'): work runs behind it too.
+void ps5_renderer_set_loading_screen(Ps5Renderer& renderer,bool up);
 bool ps5_renderer_set_start_loading_scene(Ps5Renderer& renderer,std::uint32_t scene);
 bool ps5_renderer_set_frontend_token(Ps5Renderer& renderer,std::uint32_t token);
 bool ps5_renderer_set_frontend_overlay(Ps5Renderer& renderer,std::uint32_t token,float frame);

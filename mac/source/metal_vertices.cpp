@@ -37,6 +37,7 @@ bool MetalD3D9Device::shade_cached_vertex(std::uint32_t index,std::int32_t base,
 
 std::uint32_t MetalD3D9Device::draw_indexed_primitive(std::uint32_t type,std::int32_t base,std::uint32_t min_index,std::uint32_t vertices,std::uint32_t start,std::uint32_t count){
     (void)min_index;(void)vertices;batch_.clear();
+    record_gles_program(true,type);   // OR2_RECORD_PROGRAMS: Android's precompile list
     auto* ib=object(indices);if(!ib)return 1;
     const std::size_t total=type==5||type==6?std::size_t(count)+2:type==4?std::size_t(count)*3:0;   // 6: triangle fan (the sun's occlusion disc 570010)
     if(!total||(std::size_t(start)+total)*2>ib->bytes.size())return 1;

@@ -5946,6 +5946,7 @@ PcRuntimeFrameResult417c7b runtime_frame_step_417c7b(
     const bool display_only=services.ticks&&services.ticks->display_frames;
     const bool force_one=cooperative>1u||(!display_only&&(state.mode_78026c==0x20u||state.mode_78026c==0x24u||state.mode_78026c==0x18u));
     state.updates_95af48=(force_one||(quantized==0u&&!display_only))?1u:quantized;
+    if(services.frame_ticks&&!force_one)state.updates_95af48=services.frame_ticks;   // port: below 60 fps (frame_ticks)
     call(0x43fa10u,{state.updates_95af48});
     state.update_index_8a8cdc=0u;
     if(static_cast<std::int32_t>(state.updates_95af48)>0){

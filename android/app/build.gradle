@@ -1,0 +1,68 @@
+plugins {
+    id 'com.android.application'
+}
+
+// SDL2's Java glue (SDLActivity...) from the SDL source the native build uses.
+def sdlSource = project.findProperty('sdl2Source') ?: rootProject.file('../build/dependency-sources/SDL2-2.32.10').absolutePath
+def generatedSdlJavaDir = layout.buildDirectory.dir("generated/java/sdl")
+tasks.register('syncSdlJava', Sync) {
+    from("${sdlSource}/android-project/app/src/main/java/org/libsdl/app") {
+        into 'org/libsdl/app'
+        include '*.java'
+    }
+    into generatedSdlJavaDir
+}
+
+android {
+    namespace = "org.outrun.android"
+    compileSdk = 35
+    ndkVersion = "29.0.14206865"
+
+    defaultConfig {
+        applicationId "org.outrun.android"
+        minSdk = 24
+        // 25: an app targeting API 25 or lower runs in the untrusted_app_25 SELinux domain, which
+        // the Arcade1Up cabinet lets read its wheel / pedal devices (/dev/umidokey3, /dev/umidokey).
+        targetSdk = 25
+        versionCode 1
+        versionName "0.2"
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_PLATFORM=android-24", "-DANDROID_STL=c++_static", "-DOR2_SDL2_SOURCE=${sdlSource}"
+                // The cabinet (MT8168) runs a 32-bit Android: armeabi-v7a. -Parm64 for 64-bit devices.
+                abiFilters project.hasProperty('arm64') ? 'arm64-v8a' : 'armeabi-v7a'
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+            externalNativeBuild { cmake { arguments "-DCMAKE_BUILD_TYPE=Release" } }
+        }
+        debug {
+            externalNativeBuild { cmake { arguments "-DCMAKE_BUILD_TYPE=RelWithDebInfo" } }
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += generatedSdlJavaDir
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "../CMakeLists.txt"
+            version "3.22.1+"
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+}
+
+preBuild.dependsOn(syncSdlJava)

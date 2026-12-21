@@ -351,6 +351,10 @@ void particles_display_41bd10(PcParticleContext& pc){
     tire_mark_disp_486450(d);
     g_pc_gpu_zone=0;
     restore_41b7a0(d);
+    if(!g_pc_particles){   // port: PARTICLES off (none drawn this frame)
+        for(std::uint32_t k=0;k<11;++k)p.put(0x8a8cecu+k*4u,0u);
+        return;
+    }
     save_41b5c0(d);
     particle_draw_418490(d);
     restore_41b7a0(d);

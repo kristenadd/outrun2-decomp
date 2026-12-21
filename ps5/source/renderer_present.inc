@@ -16,6 +16,15 @@ bool present_frame(RendererImpl& r){
         // Count-only is a host integration acceleration only. The real PS5
         // binary always executes the pixel shaders and presents every frame.
         r.device->count_only=!rasterize;
+#ifdef OR2_GLES
+        // Behind START's loading picture: the shaders on the list not in the program cache yet are
+        // compiled now (GlD3D9Device::precompile), not when the race first draws them.
+        // Behind the OUTRUN2SP menus' loading screen (the 2SP car select comes next) as well.
+        if(r.start_loading_visible||r.loading_screen){
+            if(!r.precompiled){r.precompiled=true;r.device->precompile_begin();}
+            r.loading_busy=!r.device->precompile_step(40.0);   // the host holds START while busy
+        }else r.precompiled=r.loading_busy=false;
+#endif
 #if defined(OR2_PS5_OPENGL) || defined(OR2_PS5_VULKAN)
         if(r.video_pending){r.video_pending=false;r.device->resize_back_buffer(r.video_width,r.video_height);}
         r.device->set_ui_rect(g_widescreen);r.device->set_fxaa(r.video_fxaa);r.device->set_msaa(r.video_msaa);

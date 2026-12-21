@@ -1,5 +1,8 @@
 #pragma once
 #include "gl_api.hpp"
+#ifdef OR2_ANDROID
+#include <SDL.h>
+#endif
 #include "platform/mesh_preview_pack.hpp"
 #include <array>
 #include <map>
@@ -21,7 +24,11 @@ private:
     void rectangle(unsigned,int,int,int,int);
     struct Image {unsigned texture{},width{},height{};};
     std::map<const void*,Image> images_;
+#ifdef OR2_ANDROID
+    SDL_Window* window_{};SDL_GLContext context_{};   // SDL's window and GLES 3.2 context
+#else
     EGLDisplay display_{EGL_NO_DISPLAY};EGLSurface surface_{EGL_NO_SURFACE};EGLContext context_{EGL_NO_CONTEXT};
+#endif
     unsigned width_{},height_{},actual_width_{},actual_height_{},program_{},vao_{},vbo_{};
 };
 }

@@ -412,8 +412,9 @@ std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::s
     ++s.calls;
     // Force the single-update path while the real input/audio/render services
     // are still explicit boundaries.
-    // Above 60 Hz (enhancements/frame_rate.hpp) frames run 0, 1 or more ticks.
-    if(pc==0x455c20u)return enhancements::display_frames()?1u:2u;
+    // Above 60 Hz (enhancements/frame_rate.hpp) frames run 0, 1 or more ticks; below 60
+    // (frame_ticks) several.
+    if(pc==0x455c20u)return enhancements::display_frames()||enhancements::frame_ticks()>1u?1u:2u;
     if(pc!=0x449050u||!s.presenter)return 0u;
     auto& p=*s.presenter;
     auto& mixer=audio_thread();
@@ -431,6 +432,18 @@ std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::s
     const std::uint32_t preset=s.runtime?s.runtime->start_mode.course_preset:0u;
     if(start_loading&&!p.set_start_loading_scene(preset<4u?LoadingScene[preset]:0u))s.render_failed=true;
     if(!p.set_start_loading_visible(start_loading))s.render_failed=true;
+    // The OUTRUN2SP menus' loading screen (sky and clock, 4B72F0 from mode 7): mode 10 (48AE90)
+    // loads packs 2E / 12 / 15 / 2F and the attract car in states 0..5 ([830368]) and lets the
+    // screen go at 6. The platform may work behind it (GLES: the precompile list), as behind START's.
+    bool menu_loading=false;
+    if(s.runtime&&s.runtime->mode_state.current==10u&&s.runtime->race_end){
+        const auto& a=s.runtime->race_end->state.attract_830360;
+        menu_loading=(std::uint32_t(a[8])|std::uint32_t(a[9])<<8|std::uint32_t(a[10])<<16|std::uint32_t(a[11])<<24)<6u;
+    }
+    if(!p.set_loading_screen(menu_loading))s.render_failed=true;
+    // The PC shows that screen alone; sprites the menu before it left in the pool (the bar of
+    // bank 2C, the prompt of bank 44) stay hidden while it is up.
+    if(s.runtime)s.runtime->event_function36.frontend_sprites.only_bank=menu_loading?0x33u:0u;
     if(!s.frontend_gate_open&&s.runtime&&s.runtime->event_function36.state2_ui_finalize_calls!=0u){
         s.frontend_gate_open=true;s.frontend_visible=true;
         if(!p.set_frontend_visible(true))s.render_failed=true;
@@ -484,7 +497,17 @@ std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::s
            s.pc_scene->render_frame(s.runtime->event_state,s.runtime->mode_state.current);}))s.render_failed=true;
     bool drawn=false;
     {ProfileScope prof(profile_key(ProfileRenderer,0,ProfDrawTotal));
-     trace_mark("draw");drawn=!s.render_failed&&p.draw();trace_mark("drawn");}
+     trace_mark("draw");drawn=!s.render_failed&&p.draw();trace_mark("drawn");
+     // START's loading picture / the 2SP menus' loading screen stays up (the game held) while the
+     // platform still works behind it.
+     // Testing (OR2_HOST_LOADING_HOLD_MS=N): each loading screen also stays up at least N ms.
+     static const long hold_ms=[]{const char* v=std::getenv("OR2_HOST_LOADING_HOLD_MS");return v?std::strtol(v,nullptr,10):0L;}();
+     static bool was_loading=false;static std::chrono::steady_clock::time_point loading_since;
+     const bool loading=start_loading||menu_loading;
+     if(loading&&!was_loading)loading_since=std::chrono::steady_clock::now();
+     was_loading=loading;
+     auto test_hold=[&]{return hold_ms>0&&std::chrono::steady_clock::now()-loading_since<std::chrono::milliseconds(hold_ms);};
+     while(drawn&&loading&&(p.loading_busy()||test_hold()))drawn=p.draw();}
     if(!s.render_failed&&!drawn){
         s.render_failed=true;
     }else if(!s.render_failed&&s.runtime&&s.frontend_visible&&s.runtime->mode_state.current==32u){

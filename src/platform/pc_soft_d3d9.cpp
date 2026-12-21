@@ -1,10 +1,13 @@
 #include <cstring>
 #include "platform/pc_soft_d3d9.hpp"
+#include "platform/button_prompts.hpp"
+#include "platform/texture_pack.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <set>
 namespace outrun::platform {
 using pc_shader::V4;
 namespace {
@@ -190,19 +193,51 @@ std::uint32_t PcSoftD3D9Device::create_pixel_shader(const std::uint32_t* t){
     Object o;o.kind=KPs;if(!pc_shader_split(t,o.program)){errors.push_back("pixel shader is not made of EXE blobs");return 0;}
     if(std::getenv("OR2_BLOB_DEBUG")){std::fprintf(stderr,"[ps] h=%zu ver=%x:",objects_.size()+1,o.program.version);for(auto b:o.program.blobs)std::fprintf(stderr," %u",b);std::fprintf(stderr,"\n");}
     objects_.push_back(std::move(o));return std::uint32_t(objects_.size());}
+std::uint32_t PcSoftD3D9Device::create_astc_texture(const PcTextureFileRequest& q){
+    if(!texture_pack_astc_enabled()||!q.data||q.size<0x80u||std::memcmp(q.data,"DDS ",4)!=0)return 0;
+    const auto root=texture_pack_root();
+    if(root.empty()||!texture_pack_astc_count(root))return 0;
+    std::uint32_t h,w;std::memcpy(&h,q.data+12,4);std::memcpy(&w,q.data+16,4);
+    if(!w||!h)return 0;
+    const auto hash=button_prompts_xxh32(q.data,q.size);
+    // The levels pc_d3dx_texture_from_file builds for this request.
+    std::uint32_t chain=1;for(std::uint32_t a=w,b=h;a>1||b>1;a=std::max(1u,a/2),b=std::max(1u,b/2))++chain;
+    const std::uint32_t wanted=(q.mip_levels==0u||q.mip_levels==0xffffffffu)?chain:std::min(q.mip_levels,chain);
+    static const bool trace=std::getenv("OR2_TRACE")!=nullptr;
+    const auto miss=[&](const char* why){
+        ++astc_misses;if(trace&&astc_misses<=40)std::fprintf(stderr,"[tex] astc miss %X %ux%u (%u levels%s): %s\n",hash,w,h,wanted,q.cube?", cube":"",why);return 0u;};
+    const auto file=texture_pack_find_astc(root,hash,w,h);
+    if(file.empty())return miss("no file");
+    AstcTexture a;std::string error;
+    if(!astc_ktx_read(file,wanted,a,error))return miss(error.c_str());
+    if(a.width!=w||a.height!=h||a.faces!=(q.cube?6u:1u)||a.levels<wanted)return miss("file differs from the request");
+    Object o;o.kind=KTexture;
+    o.texture.format=PcDdsTexture::Format::rgba8;o.texture.cube=q.cube;o.texture.width=w;o.texture.height=h;o.texture.levels=wanted;
+    o.texture.faces.resize(a.faces);
+    for(auto& f:o.texture.faces)for(std::uint32_t l=0;l<wanted;++l)f.push_back({std::max(1u,w>>l),std::max(1u,h>>l),{}});
+    o.astc=std::move(a.data);o.astc_block=a.block_w;o.gpu_only=true;
+    ++astc_hits;
+    objects_.push_back(std::move(o));return std::uint32_t(objects_.size());
+}
 std::uint32_t PcSoftD3D9Device::create_texture_from_file(const PcTextureFileRequest& q){
+    if(supports_astc())if(const auto h=create_astc_texture(q))return h;
     Object o;o.kind=KTexture;std::string error;
     if(!pc_d3dx_texture_from_file(q,o.texture,error)){errors.push_back(error);return 0;}
     for(const auto& f:o.texture.faces)for(const auto& l:f)texture_bytes+=l.data.size();
     o.rgba.resize(o.texture.faces.size());
     for(unsigned f=0;f<o.texture.faces.size();++f)for(unsigned l=0;l<o.texture.faces[f].size();++l)o.rgba[f].push_back(pc_dds_rgba(o.texture,f,l));
     objects_.push_back(std::move(o));return std::uint32_t(objects_.size());}
+void PcSoftD3D9Device::prepare_vertex_constants(){
+    for(unsigned k=0;k<256;++k)vs_constants_copy_[k]={vs_constants[k][0],vs_constants[k][1],vs_constants[k][2],vs_constants[k][3]};
+    vs_constants_ready_=true;
+}
 bool PcSoftD3D9Device::shade_vertex(std::uint32_t index,std::int32_t base,Vertex& out){
     auto* decl=object(declaration);auto* vs=object(vertex_shader);
     if(!decl||!vs||vs->kind!=KVs)return false;
-    pc_shader::VsState s;std::array<V4,256> c;
-    for(unsigned k=0;k<256;++k)c[k]={vs_constants[k][0],vs_constants[k][1],vs_constants[k][2],vs_constants[k][3]};
-    s.C=c.data();
+    // The constants are copied once per draw (prepare_vertex_constants), not once per vertex.
+    pc_shader::VsState s;
+    if(!vs_constants_ready_)prepare_vertex_constants();
+    s.C=vs_constants_copy_.data();
     for(auto& v:s.V)v={0,0,0,1};
     for(const auto& e:decl->elements){
         if(e.stream==PcDeclEndStream)break;
@@ -229,13 +264,23 @@ bool PcSoftD3D9Device::shade_vertex(std::uint32_t index,std::int32_t base,Vertex
 }
 std::uint32_t PcSoftD3D9Device::draw_indexed_primitive(std::uint32_t type,std::int32_t base,std::uint32_t min_index,
     std::uint32_t vertices,std::uint32_t start,std::uint32_t count){
-    (void)min_index;(void)vertices;
     auto* ib=object(indices);auto* ps=object(pixel_shader);
     if(!ib)return 1;
     ps_=ps&&ps->kind==KPs?&ps->program:nullptr;
     auto index=[&](std::uint32_t k){std::uint16_t v;std::memcpy(&v,ib->bytes.data()+std::size_t(k)*2,2);return v;};
+    // Shaded vertices of this draw: a flat table over its index range [min_index, min_index+vertices)
+    // (a map for any index outside it), each vertex shaded once.
+    prepare_vertex_constants();
+    struct ConstantsDone {bool& ready;~ConstantsDone(){ready=false;}} constants_done{vs_constants_ready_};
     std::map<std::uint32_t,Vertex> cache;
+    const bool flat=vertices>0&&vertices<=65536u;
+    if(flat){vertex_slots_.assign(vertices,-1);vertex_store_.clear();vertex_store_.reserve(vertices);}   // never reallocates: pointers stay valid
     auto vertex=[&](std::uint32_t i)->const Vertex*{
+        if(flat&&i>=min_index&&i-min_index<vertices){
+            auto& slot=vertex_slots_[i-min_index];
+            if(slot>=0)return &vertex_store_[std::size_t(slot)];
+            Vertex v{};if(!shade_vertex(i,base,v))return nullptr;
+            slot=int(vertex_store_.size());vertex_store_.push_back(v);return &vertex_store_.back();}
         auto it=cache.find(i);if(it!=cache.end())return &it->second;
         Vertex v{};if(!shade_vertex(i,base,v))return nullptr;return &cache.emplace(i,v).first->second;};
     const std::size_t total=type==5||type==6?std::size_t(count)+2:type==4?std::size_t(count)*3:0;   // 6: triangle fan (the sun's occlusion disc 570010)
@@ -258,6 +303,29 @@ std::uint32_t PcSoftD3D9Device::draw_indexed_primitive(std::uint32_t type,std::i
             if(dbg_me>=lo&&dbg_me<=hi)keep=true;
             p+=n;if(*p==',')++p;}
         if(!keep)return 0;}
+    // GPU devices (indexed_batches): unique vertices + an index list, when every index is in the
+    // draw's own range (the flat table); otherwise, and for the debugging aids, triangle by triangle.
+    if(indexed_batches()&&flat&&!dbg_stats&&!dbg_only){
+        batch_indices_.clear();batch_indices_.reserve(std::size_t(count)*3);bool in_range=true;
+        auto slot=[&](std::uint32_t i)->int{
+            if(i<min_index||i-min_index>=vertices){in_range=false;return -1;}
+            if(!vertex(i))return -2;return vertex_slots_[i-min_index];};
+        for(std::uint32_t p=0;p<count&&in_range;++p){
+            std::uint32_t a,b,c;
+            if(type==5){a=index(start+p);b=index(start+p+1);c=index(start+p+2);if(p&1)std::swap(a,b);}
+            else if(type==6){a=index(start);b=index(start+p+1);c=index(start+p+2);}
+            else{a=index(start+p*3);b=index(start+p*3+1);c=index(start+p*3+2);}
+            const int sa=slot(a),sb=slot(b),sc=slot(c);
+            if(!in_range)break;
+            if(sa<0||sb<0||sc<0)return 1;
+            batch_indices_.push_back(std::uint16_t(sa));batch_indices_.push_back(std::uint16_t(sb));batch_indices_.push_back(std::uint16_t(sc));
+        }
+        if(in_range){
+            if(!batch_indices_.empty())indexed_batch(vertex_store_.data(),unsigned(vertex_store_.size()),batch_indices_.data(),unsigned(batch_indices_.size()));
+            return 0;
+        }
+        batch_indices_.clear();   // an index outside the range: the triangle path below
+    }
     float bmin[3]{1e30f,1e30f,1e30f},bmax[3]{-1e30f,-1e30f,-1e30f};std::uint32_t culled_w=0;
     for(std::uint32_t p=0;p<count;++p){
         std::uint32_t a,b,c;
@@ -277,25 +345,32 @@ std::uint32_t PcSoftD3D9Device::draw_indexed_primitive(std::uint32_t type,std::i
     return 0;
 }
 void PcSoftD3D9Device::triangle(const Vertex& a,const Vertex& b,const Vertex& c){
-    // Clip against z >= 0 and z <= w (D3D clip volume depth range).
-    std::vector<Vertex> poly{a,b,c};
+    // Clip against z >= 0 and z <= w (D3D clip volume depth range). No heap use: this runs for
+    // every triangle, and a triangle clipped by two planes has at most 5 vertices.
+    auto inside=[](const Vertex& v){return v.pos[2]>=0.f&&v.pos[3]-v.pos[2]>=0.f;};
+    if(inside(a)&&inside(b)&&inside(c)){   // the usual case: nothing to clip
+        if(!(a.pos[3]>1e-6f)||!(b.pos[3]>1e-6f)||!(c.pos[3]>1e-6f))return;
+        const Vertex tri[3]{a,b,c};raster(tri,3);return;
+    }
     auto lerpv=[](const Vertex& p,const Vertex& q,float t){Vertex r;
         for(unsigned k=0;k<4;++k)r.pos[k]=p.pos[k]+(q.pos[k]-p.pos[k])*t;
         for(unsigned k=0;k<2;++k)r.d[k]=lerp4(p.d[k],q.d[k],t);for(unsigned k=0;k<8;++k)r.t[k]=lerp4(p.t[k],q.t[k],t);
         r.fog=p.fog+(q.fog-p.fog)*t;return r;};
+    Vertex buffers[2][6];Vertex* poly=buffers[0];Vertex* out=buffers[1];unsigned n=3;
+    poly[0]=a;poly[1]=b;poly[2]=c;
     for(int plane=0;plane<2;++plane){
-        std::vector<Vertex> out;
+        unsigned m=0;
         auto dist=[&](const Vertex& v){return plane==0?v.pos[2]:v.pos[3]-v.pos[2];};
-        for(std::size_t k=0;k<poly.size();++k){
-            const Vertex& p=poly[k];const Vertex& q=poly[(k+1)%poly.size()];
+        for(unsigned k=0;k<n;++k){
+            const Vertex& p=poly[k];const Vertex& q=poly[(k+1)%n];
             const float dp=dist(p),dq=dist(q);
-            if(dp>=0.f)out.push_back(p);
-            if((dp>=0.f)!=(dq>=0.f))out.push_back(lerpv(p,q,dp/(dp-dq)));
+            if(dp>=0.f)out[m++]=p;
+            if((dp>=0.f)!=(dq>=0.f))out[m++]=lerpv(p,q,dp/(dp-dq));
         }
-        poly.swap(out);if(poly.size()<3)return;
+        std::swap(poly,out);n=m;if(n<3)return;
     }
-    for(const auto& v:poly)if(!(v.pos[3]>1e-6f))return;
-    raster(poly.data(),unsigned(poly.size()));
+    for(unsigned k=0;k<n;++k)if(!(poly[k].pos[3]>1e-6f))return;
+    raster(poly,n);
 }
 void PcSoftD3D9Device::raster(const Vertex* v,unsigned n){
     struct S { float x,y,z,iw; };
@@ -522,7 +597,33 @@ void PcSoftD3D9Device::hash_draw(std::uint32_t kind,std::initializer_list<std::u
         std::fprintf(stderr,"\n");
     }
 }
+namespace {
+struct GlesProgramRecorder {
+    std::string path;std::set<std::string> seen;bool on{};
+    GlesProgramRecorder(){
+        const char* p=std::getenv("OR2_RECORD_PROGRAMS");if(!p||!*p)return;
+        path=p;on=true;
+        std::ifstream in(path);std::string line;while(std::getline(in,line))if(!line.empty())seen.insert(line);   // runs add to one file
+        std::fprintf(stderr,"[programs] recording to %s (%zu lines already)\n",path.c_str(),seen.size());
+    }
+    void add(const std::string& line){if(seen.insert(line).second){std::ofstream out(path,std::ios::app);out<<line<<"\n";
+        std::fprintf(stderr,"[programs] new %s\n",line.c_str());}}   // in the run's log between its [flow] lines
+};
+GlesProgramRecorder& gles_recorder(){static GlesProgramRecorder r;return r;}
+std::string gles_blob_list(const std::vector<std::uint32_t>& b){std::string s;for(auto v:b){if(!s.empty())s+='.';s+=std::to_string(v);}return s;}
+}
+void PcSoftD3D9Device::record_gles_program(bool indexed,std::uint32_t type){
+    auto& r=gles_recorder();if(!r.on||count_only)return;
+    auto* ps=object(pixel_shader);const unsigned kind=ps&&ps->kind==4?(ps->program.version==0xffff0101u?1:2):0;
+    auto* vs=object(vertex_shader);auto* decl=object(declaration);
+    bool native=indexed&&type!=6&&object(indices)&&decl&&vs&&vs->kind==3;
+    if(native)for(const auto& e:decl->elements)if(e.stream!=PcDeclEndStream&&e.type>5){native=false;break;}
+    const std::string pixel=kind?std::string(kind==1?"p11:":"p14:")+gles_blob_list(ps->program.blobs):std::string();
+    if(native)r.add("n:"+gles_blob_list(vs->program.blobs)+"|"+(kind?pixel:std::string("ffp")));
+    else if(kind)r.add("c|"+pixel);
+}
 void PcSoftD3D9Device::draw_primitive_up(std::uint32_t type,std::uint32_t count,const void* data,std::uint32_t stride){
+    if(type!=1u)record_gles_program(false,type);   // points: GLES draws them with its fixed program
     const std::uint32_t fvf=fvf_;
     if(hash_draws&&data&&count){
         hash_draw(2,{type,count,stride});

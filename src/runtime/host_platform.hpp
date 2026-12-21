@@ -44,6 +44,12 @@ public:
     virtual ~Presenter()=default;
     virtual bool set_start_loading_scene(std::uint32_t scene)=0;
     virtual bool set_start_loading_visible(bool)=0;
+    // Work the platform does behind START's loading picture (GLES: precompiling shaders); the host
+    // keeps presenting the picture, with the game held, until it answers false.
+    virtual bool loading_busy()const{return false;}
+    // Another loading screen is up (the OUTRUN2SP menus' sky and clock); as START's picture for
+    // loading_busy. Returns false when refused, as the other setters.
+    virtual bool set_loading_screen(bool){return true;}
     virtual bool set_frontend_visible(bool)=0;
     virtual bool set_frontend_glyphs(const std::vector<platform::FrontendGlyph>&)=0;
     virtual bool set_frontend_images(const std::vector<platform::FrontendListImage>&)=0;

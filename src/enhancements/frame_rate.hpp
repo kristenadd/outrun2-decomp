@@ -15,6 +15,18 @@ namespace outrun::enhancements {
 // Frames shown per second: 60 (one per tick, as on the PC), 90 (visionOS) or 120.
 std::uint32_t display_rate();
 void set_display_rate(std::uint32_t);
+// Below 60 (30: the Arcade1Up cabinet's Mali-G52): frames of several ticks, so the game keeps its
+// speed while fewer frames are drawn. frame_ticks() is the ticks per frame aimed at (2 at 30 fps;
+// 1 otherwise); the frame loop runs one tick per panel refresh since the last frame (panel_hz,
+// at least frame_ticks(), at most 4), so a frame that misses a refresh catches up. The menu and
+// loading modes keep one tick per frame, as on the PC (417C7B).
+std::uint32_t frame_ticks();
+float panel_hz();void set_panel_hz(float);
+// Panel refreshes per shown frame (the swap interval): 2 in the frames of several ticks, 1 in the
+// one-tick modes (menus run 60 frames per second). The platform's hook applies a change.
+using FramePacingHook=void(*)(unsigned refreshes);
+void set_frame_pacing_hook(FramePacingHook);
+void pace_frames(unsigned refreshes);   // calls the hook when the value changes
 // display_rate() above 60: 417C7B may run frames without a tick.
 bool display_frames();
 // 634B34 for the display builders: 1.0 during ticks; after them, the time of

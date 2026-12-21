@@ -11,6 +11,7 @@
 #include "platform/pc_d3d9_state.hpp"
 #include "platform/pc_dds.hpp"
 #include "platform/pc_shader_programs.hpp"
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -54,6 +55,7 @@ public:
     std::uint32_t create_vertex_shader(const std::uint32_t*)override;
     std::uint32_t create_pixel_shader(const std::uint32_t*)override;
     std::uint32_t create_texture_from_file(const PcTextureFileRequest&)override;
+    std::uint32_t create_astc_texture(const PcTextureFileRequest&);
     void add_ref(std::uint32_t)override;
     void release(std::uint32_t)override;
     void set_texture(std::uint32_t,std::uint32_t)override;
@@ -72,10 +74,16 @@ public:
     std::string object_bytes()const{double c[16]{},r[16]{},b[16]{};std::uint32_t l[16]{};
         for(const auto& o:objects_){if(!o.refs)continue;const unsigned k=o.kind&15u;++l[k];b[k]+=double(o.bytes.size());
             for(const auto& f:o.texture.faces)for(const auto& v:f)c[k]+=double(v.data.size());
+            for(const auto& f:o.astc)for(const auto& v:f)c[k]+=double(v.size());
             for(const auto& f:o.rgba)for(const auto& v:f)r[k]+=double(v.size());}
         std::string s;char t[96];for(unsigned k=0;k<16;++k)if(l[k]){std::snprintf(t,sizeof t," k%u=%u dds %.0f rgba %.0f bytes %.0f",k,l[k],c[k]/1048576.0,r[k]/1048576.0,b[k]/1048576.0);s+=t;}return s;}
     std::uint32_t released_kinds[16]{};
     std::size_t texture_bytes{};
+    // ASTC packs (texture_pack.hpp): a device whose GPU samples ASTC answers true,
+    // and file textures with a pack file are created from it (no RGBA, no CPU copy
+    // once uploaded). Hits / misses for OR2_TRACE.
+    virtual bool supports_astc()const{return false;}
+    std::uint32_t astc_hits{},astc_misses{};
     std::uint32_t draw_indexed_primitive(std::uint32_t,std::int32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t)override;
     std::uint32_t get_declaration(std::uint32_t,PcVertexElement*)override;
     // Frame control (IDirect3DDevice9::Clear / SetViewport equivalents).
@@ -153,6 +161,12 @@ public:
     std::uint64_t draws_hashed{};
     std::uint32_t dump_frame{};
     void hash_draw(std::uint32_t kind,std::initializer_list<std::uint32_t> args);
+    // Program recorder (OR2_RECORD_PROGRAMS=<file>): the line the GLES device (ps5/source/gl_d3d9.cpp,
+    // note_program) would add to its precompile list for this draw, appended to the file once, so a
+    // host (the Mac) records Android's shader_list.txt. Indexed draws with a vertex program and
+    // vertex elements of type 0..5 (not fans) run their vertices on the GPU there ("n:"); every other
+    // draw is shaded on the CPU and needs a program only with a pixel shader ("c|").
+    void record_gles_program(bool indexed,std::uint32_t type);
 protected:
     struct Object {
         std::uint32_t refs{1};
@@ -169,6 +183,9 @@ protected:
         // reports for level 0 (0: the real size); gpu_only lets a GPU device
         // drop `rgba` once uploaded.
         std::uint32_t logical_width{},logical_height{};bool gpu_only{};
+        // ASTC pack texture (supports_astc): [face][level] blocks of astc_block x astc_block
+        // texels; `texture` keeps the sizes only, `rgba` stays empty.
+        std::vector<std::vector<std::vector<std::uint8_t>>> astc;std::uint32_t astc_block{};
         std::vector<float> depth;std::vector<std::uint8_t> stencil;   // depth-stencil surface contents
     };
     struct Query { bool active{}; std::uint32_t count{},result{}; };
@@ -188,7 +205,18 @@ protected:
     void rebind(std::uint32_t& slot,std::uint32_t handle);
     struct Vertex { float pos[4]; pc_shader::V4 d[2],t[8];float fog; };
     bool shade_vertex(std::uint32_t index,std::int32_t base,Vertex&);
+    // The vertex shader constants as V4s, copied once per indexed draw; shaded vertices of the draw.
+    void prepare_vertex_constants();
+    std::array<pc_shader::V4,256> vs_constants_copy_{};bool vs_constants_ready_{};
+    std::vector<int> vertex_slots_;std::vector<Vertex> vertex_store_;
     void triangle(const Vertex&,const Vertex&,const Vertex&);
+    // GPU devices: an indexed draw's shaded vertices, each once, with a triangle list of indices
+    // into them (strips / fans unrolled with the same winding), instead of triangle() per
+    // triangle (no CPU clipping: the GPU clips and culls). indexed_batches() true opts in.
+    virtual bool indexed_batches()const{return false;}
+    virtual void indexed_batch(const Vertex* vertices,unsigned vertex_count,const std::uint16_t* indices,unsigned index_count){
+        (void)vertices;(void)vertex_count;(void)indices;(void)index_count;}
+    std::vector<std::uint16_t> batch_indices_;
     virtual void raster(const Vertex*,unsigned n);
     pc_shader::V4 sample(int stage,const pc_shader::V4& c,float dudx,float dvdx,float dudy,float dvdy);
     pc_shader::V4 fixed_function(const pc_shader::V4& diffuse,const pc_shader::V4& specular,const std::array<pc_shader::V4,8>& tc,

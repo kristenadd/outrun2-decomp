@@ -8,7 +8,7 @@
 #include <cstring>
 #include <set>
 #include <sstream>
-#if __has_include(<execinfo.h>)
+#if __has_include(<execinfo.h>)&&!defined(__ANDROID__)   // Android declares backtrace() from API 33 only
 #define OR2_HAVE_BACKTRACE 1
 #include <execinfo.h>
 #endif

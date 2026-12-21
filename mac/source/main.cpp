@@ -18,6 +18,7 @@
 #include "platform/sprite_2d_runtime.hpp"
 #include "platform/pc_glare.hpp"
 #include "platform/pc_render_flush.hpp"   // g_pc_pixel_fog
+#include "platform/race_particles.hpp"   // g_pc_particles
 #include "platform/pc_vertex_shader_setup.hpp"
 #include "platform/frontend_profiles.hpp"    // g_holly_course2
 #include "driving/pc_common_control.hpp"
@@ -147,7 +148,7 @@ const char* const OptionsDefault=
 // at launch and whenever a row changes. OR2_NOCUBE keeps the reflections off.
 void apply_effects(const outrun::enhancements::VideoSettings& v){
     outrun::platform::g_pc_glare=v.glare;outrun::platform::g_pc_lens_flare=v.lens_flare;
-    outrun::platform::g_pc_pixel_fog=v.pixel_fog;
+    outrun::platform::g_pc_pixel_fog=v.pixel_fog;outrun::platform::g_pc_particles=v.particles;
     rt::cube_disabled()=!v.reflections||std::getenv("OR2_NOCUBE")!=nullptr;
 }
 void load_options(){
@@ -426,7 +427,11 @@ int main(int argc,char** argv){
 #ifdef OR2_MAC_HOST
     // Host checks of display rates: OR2_HOST_FRAME_HZ=N makes the game clock
     // advance 1/N s per presented frame, whatever the host's speed or screen.
-    if((host_frame_hz=std::getenv("OR2_HOST_FRAME_HZ"))){
+    // OR2_HOST_UNTHROTTLED: frames as fast as the Mac draws them (no vsync, no spacing), with the
+    // game clock at 1/60 s per frame (as OR2_HOST_FRAME_HZ=60), so runs stay deterministic.
+    host_frame_hz=std::getenv("OR2_HOST_FRAME_HZ");
+    if(!host_frame_hz&&std::getenv("OR2_HOST_UNTHROTTLED"))host_frame_hz="60";
+    if(host_frame_hz){
         static double step=1e9/std::max(1.0,std::strtod(host_frame_hz,nullptr));static auto* frames_of=&renderer;
         binding.platform.ticks=[](void*)->std::uint64_t{return std::uint64_t(double(outrun::mac_runtime::mac_renderer_stats(*frames_of).frames)*step);};
         binding.platform.frequency=[](void*)->std::uint64_t{return 1000000000ull;};
