@@ -163,11 +163,15 @@ void read_pad(outrun::ps5::PadSample& sample){
         const Uint8* state=SDL_GetKeyboardState(nullptr);
         auto key=[&](SDL_Scancode c){return state[c]||key_tapped[c];};
         if(key(SDL_SCANCODE_UP))sample.buttons|=Up;if(key(SDL_SCANCODE_DOWN))sample.buttons|=Down;
-        if(key(SDL_SCANCODE_LEFT))sample.buttons|=Left;if(key(SDL_SCANCODE_RIGHT))sample.buttons|=Right;
+        // The wheel also sends LEFT / RIGHT keys (/dev/umidokey2) once turned a little. In the race they
+        // are digital steering, which 453860 winds up to full lock over the wheel's own angle: menus only.
+        const bool key_left=key(SDL_SCANCODE_LEFT),key_right=key(SDL_SCANCODE_RIGHT);
+        if(game_mode!=16u&&game_mode!=13u){if(key_left)sample.buttons|=Left;if(key_right)sample.buttons|=Right;}
         std::fill(std::begin(key_tapped),std::end(key_tapped),false);
         {static const bool trace=std::getenv("OR2_TRACE")!=nullptr;static unsigned n=0;   // [cabinet] raw and mapped, every 120 samples
-         if(trace&&++n%120u==0u)std::fprintf(stdout,"[cabinet] wheel %d gas %d (floor %d) brake %d (floor %d) buttons %04x -> steer %u accel %u brake %u\n",
-            cabinet.wheel.load(),cabinet.gas.load(),cabinet.gas_floor.load(),cabinet.brake.load(),cabinet.brake_floor.load(),b,sample.left_x,sample.r2,sample.l2);}
+         if(trace&&++n%120u==0u)std::fprintf(stdout,"[cabinet] wheel %d gas %d (floor %d) brake %d (floor %d) buttons %04x keys %c%c -> steer %u accel %u brake %u%s\n",
+            cabinet.wheel.load(),cabinet.gas.load(),cabinet.gas_floor.load(),cabinet.brake.load(),cabinet.brake_floor.load(),b,key_left?'L':'-',key_right?'R':'-',sample.left_x,sample.r2,sample.l2,
+            (sample.buttons&(Left|Right))?" digital":"");}
         // START + LIVE held half a second: back to the cabinet's launcher.
         if((b&(Cabinet::Start|Cabinet::Live))==(Cabinet::Start|Cabinet::Live)){
             const auto now=std::chrono::steady_clock::now();
