@@ -100,6 +100,9 @@ struct Service {
         if(o.released.count(id))return false;
         return start_resident(id)||o.requested.count(id)!=0u;
     }
+    // Port: the renderer when it loads banks in the background (PcSceneRenderer::background_loads).
+    PcSceneRenderer* background_renderer(){auto* w=r?r:c.race.robots.renderer;return w&&w->background_loads?w:nullptr;}
+    bool loading(std::uint32_t id){auto* w=background_renderer();return w&&!w->bank_loaded(id)&&w->bank_queued(id);}
     std::string resource_path(std::uint32_t id){
         if(id>=0x223u)return {};
         const auto p=o.memory.u32(0x633558u+id*4u);
@@ -121,6 +124,18 @@ struct Service {
         if(k==RaceAreaSlotCount)missing_value(0x44fd20u,"no free async slot (44F920 returns 0: the PC then returns a null slot)");
         auto* store=retail();if(!store)missing_value(0x44fd80u,"no retail store for "+name);
         const bool sz=name.size()>3&&name.compare(name.size()-3,3,".sz")==0;
+        if(!retail_asset_request(*store,name,sz)){   // port: a worker reads it; 44F880 answers "not yet" until then
+            auto& s=o.slots[k];s=NativeRaceAreaRuntime::Slot{};
+            s.pc.word0=1;s.pc.state=1;s.path=path;s.mode=mode;s.name=name;
+            return RaceAreaSlotBase+k*0x30u;
+        }
+        fill_slot(k,path,mode,name);
+        return RaceAreaSlotBase+k*0x30u;
+    }
+    // The transfer of slot k: the file into its allocation, state 4.
+    void fill_slot(std::uint32_t k,std::uint32_t path,std::uint32_t mode,const std::string name){
+        auto* store=retail();if(!store)missing_value(0x44fd80u,"no retail store for "+name);
+        const bool sz=name.size()>3&&name.compare(name.size()-3,3,".sz")==0;
         std::string error;
         const auto* bytes=retail_asset_guest_path(*store,name,sz,&error);
         if(!bytes)missing_value(0x44f990u,"file "+name+" unreadable: "+error);
@@ -132,7 +147,14 @@ struct Service {
         auto& s=o.slots[k];s=NativeRaceAreaRuntime::Slot{};
         s.pc.word0=1;s.pc.state=4;s.path=path;s.mode=mode;s.pc.dest_24=base;s.pc.size_28=0;s.name=name;   // request {path,0,0,..,mode}
         s.pc.handle_14=base+std::uint32_t(o.allocations[base].size()-8u);
-        return RaceAreaSlotBase+k*0x30u;
+    }
+    // A slot whose file a worker is reading: filled once it is there (now, waiting, with `force`).
+    void advance_slot(std::uint32_t a,bool force){
+        auto* s=slot(a);if(!s||s->pc.state!=1)return;
+        auto* store=retail();
+        const bool sz=s->name.size()>3&&s->name.compare(s->name.size()-3,3,".sz")==0;
+        if(!force&&store&&!retail_asset_request(*store,s->name,sz))return;
+        fill_slot((a-RaceAreaSlotBase)/0x30u,s->path,s->mode,s->name);
     }
     NativeRaceAreaRuntime::Slot* slot(std::uint32_t a){
         if(a<RaceAreaSlotBase||a>=RaceAreaSlotBase+RaceAreaSlotCount*0x30u||(a-RaceAreaSlotBase)%0x30u)return nullptr;
@@ -268,6 +290,9 @@ struct Service {
             if(a[0]>=0x223u)return 0u;
             const auto path=resource_path(a[0]);
             std::string error;
+            if(auto* w=background_renderer();w&&!path.empty()){   // port: loaded by a worker; 448960 / 448980 poll it
+                o.requested.insert(a[0]);o.released.erase(a[0]);
+                w->prepare_bank(a[0],path);return 0u;}
             if(path.empty()||!retail()||!retail_asset_guest_path(*retail(),path,true,&error))
                 return missing(0x448ad0u,"resource "+hex(a[0])+" path "+path+" unreadable");
             o.requested.insert(a[0]);o.released.erase(a[0]);
@@ -279,19 +304,19 @@ struct Service {
             // 42EB30 frees the bank (its buffers and textures). START's own resources stay.
             if(r&&!start_resident(a[0]))r->request_unload(a[0]);}
             return 0u;
-        case 0x448960:routed(pc);return resident(a[0])?1u:0u;
-        case 0x448980:routed(pc);return 1u;                                 // requests complete synchronously
-        case 0x448820:routed(pc);return resident(a[0])?1u:0u;               // +10 == 1 && +14 == 7
+        case 0x448960:routed(pc);return resident(a[0])&&!loading(a[0])?1u:0u;
+        case 0x448980:routed(pc);{auto* w=background_renderer();return w&&w->banks_pending()?0u:1u;}                                 // requests complete synchronously
+        case 0x448820:routed(pc);return resident(a[0])&&!loading(a[0])?1u:0u;               // +10 == 1 && +14 == 7
         case 0x448810:{
             if(!r)missing_value(pc,"no renderer (bank object count)");
             routed(pc);if(!ensure_bank(a[0]))return 0u;
             const auto* bank=r->queue_context().bank(a[0]);return bank?bank->object_count:0u;}
         // ---- async loader (44FD80 mode 7 / 44F880 / 44FC60) ------------------
         case 0x44fd80:routed(pc);return submit_44fd80(a[0],a[1]);
-        case 0x44f880:{routed(pc);const auto* s=slot(a[0]);
+        case 0x44f880:{routed(pc);advance_slot(a[0],false);const auto* s=slot(a[0]);
             return driving::pc_async_slot_finished_44f880(s!=nullptr,s?s->pc.word0:0u,s?std::int32_t(s->pc.state):0);}
         case 0x44fc60:{
-            routed(pc);auto* s=slot(a[0]);
+            routed(pc);advance_slot(a[0],true);auto* s=slot(a[0]);
             if(!s)return 0u;                                               // null / free slot: 44FBE0 returns
             std::uint32_t x{},y{},h{};
             const auto freed=race_async_take_44fc60(s->pc,a[1]?&x:nullptr,a[2]?&y:nullptr,a[3]?&h:nullptr);
@@ -439,6 +464,7 @@ struct Service {
             const auto name=exe_string(token);
             auto* store=retail();if(!store)missing_value(0x44fd80u,"no retail store for "+name);
             const bool sz=name.size()>3&&(name.compare(name.size()-3,3,".sz")==0||name.compare(name.size()-3,3,".SZ")==0);
+            if(!retail_asset_request(*store,name,sz))return 1u;   // port: a worker reads it
             std::string error;
             const auto* bytes=retail_asset_guest_path(*store,name,sz,&error);
             if(!bytes)missing_value(0x44f990u,"file "+name+" unreadable: "+error);
@@ -590,6 +616,8 @@ struct Service {
         if(!r)return false;
         if(r->bank_loaded(id))return true;
         if(!resident(id)){++o.skipped_objects;++o.skipped_ids[id];return false;}
+        // Its worker is not done: as on the PC, a resource still loading draws nothing (448810 = 0).
+        if(r->background_loads&&r->bank_queued(id)&&!r->bank_prepared(id)){++o.skipped_objects;++o.skipped_ids[id];return false;}
         std::vector<std::uint8_t> pmt;std::string error;
         const bool ok=r->bank_queued(id)||bank_bytes(id,pmt,error);
         if(!ok||!r->load_bank(id,std::move(pmt),error)){
@@ -1012,7 +1040,7 @@ bool native_race_area_display(NativeRuntimeContext& c,PcSceneRenderer& r,std::ui
     if(area?!o.initialized:!o.sky_initialized){++o.aborts[area?"44F120 without a completed 44CB00":"4521C0 without a completed 451A30"];
         ++(area?o.display_aborts:o.sky_display_aborts);return true;}
     o.frame=c.completed_frames;
-    if(area)r.step_banks(1.5);                              // the queued 448AD0 banks (port)
+    if(area&&!r.background_loads)r.step_banks(1.5);                              // the queued 448AD0 banks (port)
     hook_colours(c,o,r);
     sync_start_lanes(c,o);
     rebuild(c,o,&r);

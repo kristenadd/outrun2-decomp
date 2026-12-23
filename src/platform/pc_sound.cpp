@@ -110,6 +110,7 @@ std::int32_t PcSound::load_42f620(std::uint32_t slot,const std::string& name){
     auto& st=slot_state_[slot];
     if(st==0u){st=1u;return 0;}
     if(st==1u){
+        if(file_ready&&!file_ready(name))return 0;
         std::vector<std::uint8_t> bytes;std::string e;
         if(!read_file||!read_file(name,bytes,e))error("sound bank "+name+": "+(e.empty()?"no reader":e));
         else{parse_42f4c0(bytes,slot);++stats.loads;stats.load_bytes+=bytes.size();if(sound_trace())std::fprintf(stderr,"[snd %u] load slot %u %s (request %x)\n",unsigned(tick_98abd8),slot,name.c_str(),last_request_arg_);}

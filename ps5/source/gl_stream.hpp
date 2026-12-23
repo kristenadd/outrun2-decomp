@@ -26,7 +26,9 @@ bool on_render_thread();
 #ifdef OR2_ANDROID
 // Hands the (released) context to a new render thread, which makes it current.
 void start(SDL_Window* window,SDL_GLContext context);
-void swap_window(SDL_Window* window);   // recorded SDL_GL_SwapWindow
+// Recorded SDL_GL_SwapWindow; show_ns: when the frame should appear (steady_clock; 0: at once), by
+// EGL_ANDROID_presentation_time where the driver has it.
+void swap_window(SDL_Window* window,std::int64_t show_ns=0);
 void set_swap_interval(int interval);    // SDL_GL_SetSwapInterval on the context's thread
 #endif
 // Stops the render thread after it has run everything recorded; the context is released.
@@ -38,5 +40,7 @@ void submit();
 void sync(const std::function<void()>& fn);
 // Uniform block at a binding: the render thread's persistent ring (or glBufferData).
 void uniform_block(unsigned binding,const void* data,std::size_t bytes);
+// The same with the caller writing the block in place (until the next GL call); null: not threaded.
+std::uint8_t* uniform_block_reserve(unsigned binding,std::size_t bytes);
 void uniform_frame_begin();void uniform_frame_end();
 }

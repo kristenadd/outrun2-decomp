@@ -286,7 +286,7 @@ struct Binding final : RaceManagerServices {
     void pc_453080(std::uint32_t v)override{routed(0x453080u);m.input_lock_7d6764=v;}
     std::uint32_t pc_4ef710()override{routed(0x4ef710u);return (c.start_mode.course_preset==2u||c.start_mode.course_preset==3u)?14u:4u;}
     void pc_465f20()override{   // 465F20: [7F8EF0] = 0 (the loaded ghost of the Time Attack record is dropped)
-        routed(0x465f20u);PcRaceMemory gm;native_race_ghosts(c).map(gm);gm.put8(0x7f8ef0u,0);}
+        routed(0x465f20u);static thread_local PcRaceMemoryPool gm_pool;const PcRaceMemoryLease gm_lease(gm_pool);PcRaceMemory& gm=gm_lease.memory();native_race_ghosts(c).map(gm);gm.put8(0x7f8ef0u,0);}
     // 44DC50: 44C8D0(key) ? [[rec+14]] : [[7D2DF4]].
     std::int32_t pc_44dc50(std::uint32_t key)override{
         routed(0x44dc50u);

@@ -47,6 +47,9 @@ public:
     // Work the platform does behind START's loading picture (GLES: precompiling shaders); the host
     // keeps presenting the picture, with the game held, until it answers false.
     virtual bool loading_busy()const{return false;}
+    // Loads run on worker threads, and START's models are built behind its loading picture as the PC
+    // does, instead of at each one's first draw.
+    virtual bool background_loads()const{return false;}
     // Another loading screen is up (the OUTRUN2SP menus' sky and clock); as START's picture for
     // loading_busy. Returns false when refused, as the other setters.
     virtual bool set_loading_screen(bool){return true;}

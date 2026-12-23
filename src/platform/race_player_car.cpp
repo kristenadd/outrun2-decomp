@@ -545,7 +545,7 @@ bool race_player_car_pas_475720(NativeRuntimeContext& c,driving::PcMatrixStack& 
         Bytes(s.parameters.data(),s.parameters.size()),driving::embedded_wheels(Bytes(s.body_82e7f0.data(),s.body_82e7f0.size())),
         c.start_mode.scene_owner_course_world.tables()};
     bind_ends(f);bind_stages(f);
-    PcRaceMemory m;race_robots_map_tables(m);
+    static thread_local PcRaceMemoryPool m_pool;const PcRaceMemoryLease m_lease(m_pool);PcRaceMemory& m=m_lease.memory();race_robots_map_tables(m);
     constexpr std::uint32_t Car=0x7804b0u;
     std::uint32_t car_799d18=Car;const std::uint8_t scene=c.race.camera_override.scene_82e7d4;
     m.map(0x799d18u,reinterpret_cast<std::uint8_t*>(&car_799d18),4);m.map(Car,s.car_799d18.data(),s.car_799d18.size());

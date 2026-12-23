@@ -28,6 +28,10 @@ struct NativeRuntimeContext;
 class GuestHeap;   // translated_crt.hpp
 struct NativeRaceTraffic {
     PcTrafficState state;
+    // Port: consecutive car / course-object controls keep one memory map (share_map): map_memory's
+    // ~160 regions and 410 event slots per call were a fifth of the cabinet's race tick.
+    bool map_shared{};std::uint32_t map_event{},event_now{},map_serial{};std::size_t map_mark{};
+    std::uint64_t maps_shared{},maps_built{};
     PcRaceMemory memory;
     std::array<std::uint8_t,0x50> racers_80fb00{};      // 80FB00..80FB4F image (pointers rebased)
     std::vector<std::uint8_t> events_799b30=std::vector<std::uint8_t>(410u*0x3cu);
@@ -162,4 +166,8 @@ bool native_race_traffic_car_call(NativeRuntimeContext&,std::uint32_t pc,std::ui
 bool native_get_road_ofs_4a4010(NativeRuntimeContext&,PcRaceMemory& mem,driving::Bytes event,
                                 driving::PcMatrixStack&,bool gate_80fb14,std::string& error);
 std::string native_race_traffic_status(const NativeRuntimeContext&);
+// Called with every event callback before it runs: the traffic module's memory map outlives the call
+// only between the controls of traffic cars and course objects, and between the objects' displays,
+// where nothing else runs but the event loop itself.
+void native_race_traffic_event(NativeRuntimeContext&,std::uint32_t callback,std::uint32_t event_id);
 }

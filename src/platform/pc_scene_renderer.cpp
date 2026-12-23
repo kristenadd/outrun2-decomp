@@ -2,6 +2,8 @@
 #include <chrono>
 #include <cstdio>
 #include "platform/pc_scene_renderer.hpp"
+#include "system/load_trace.hpp"
+#include "platform/retail_asset_store.hpp"
 #include "platform/pc_glare.hpp"
 #include "enhancements/frame_rate.hpp"
 #include "driving/pc_d3dx.hpp"
@@ -56,6 +58,9 @@ std::unique_ptr<PcSceneRenderer::Bank> PcSceneRenderer::open_bank(std::vector<st
 }
 bool PcSceneRenderer::step_bank(PendingBank& p){
     auto& r=p.bank->resources;
+    struct Offer {   // the textures its worker has read
+        PcD3D9Device& d;Offer(PcD3D9Device& device,PreparedBank* b):d(device){d.offer_astc(b?&b->astc:nullptr);}~Offer(){d.offer_astc(nullptr);}
+    } offer(device_,p.prepared.get());
     if(!p.textures){
         OR2_PERF_ZONE("bank object");
         if(!pmt_objects_step_42e4f0(r,p.cursor,device_,shader_cache_,shader_globals))return false;
@@ -78,17 +83,71 @@ bool PcSceneRenderer::bank_queued(std::uint32_t resource)const{
     for(const auto& p:pending_banks_)if(p.resource==resource)return true;
     return false;
 }
+bool PcSceneRenderer::bank_prepared(std::uint32_t resource)const{
+    for(const auto& p:pending_banks_)if(p.resource==resource)return !p.prepared||p.prepared->job->ready();
+    return false;
+}
+bool PcSceneRenderer::adopt_prepared(PendingBank& p,std::string& error){
+    if(p.bank||!p.prepared)return true;
+    if(!p.prepared->bank){error=p.prepared->error.empty()?"not prepared":p.prepared->error;return false;}
+    p.bank=std::move(p.prepared->bank);
+    pmt_objects_begin_42e490(p.bank->resources,p.cursor);
+    return true;
+}
+void PcSceneRenderer::prepare_bank(std::uint32_t resource,const std::string& guest_path){
+    cancel_unload(resource);
+    if(owned_banks_.count(resource)||bank_queued(resource)||guest_path.empty())return;
+    auto work=std::make_shared<PreparedBank>();
+    const bool astc=texture_pack_astc_enabled()&&!texture_pack_root().empty()&&texture_pack_max_scale()==0u&&texture_pack_astc_count(texture_pack_root())!=0u;
+    work->job=asset_job([out=work.get(),keep=std::weak_ptr<PreparedBank>(work),root=asset_root,guest_path,astc]{
+        const auto hold=keep.lock();if(!hold)return;   // dropped before it started
+        try{
+            RetailAssetStore store;store.root=root;std::vector<std::uint8_t> pmt;
+            std::string path=guest_path;while(!path.empty()&&(path.front()=='\\'||path.front()=='/'))path.erase(path.begin());
+            if(!retail_asset_read_relative_inflated(store,path,pmt,128u*1024u*1024u,&out->error))return;
+            auto bank=open_bank(std::move(pmt),out->error);if(!bank)return;
+            if(astc){   // the DDS records as pmt_textures_begin_42e850 / _step_42e8c0 walk them
+                auto& r=bank->resources;auto s=r.view();
+                const auto count=s.u32(8);std::uint32_t record=0x18u+s.u32(4)*0x3cu+count*4u+4u+0xcu;
+                for(std::uint32_t k=0;k<count;++k,record+=0x14u){
+                    const auto source=s.u32(record+4),size=s.u32(record+0x10)+0x80u;
+                    if(source>r.video_size||size>r.video_size-source)break;
+                    std::uint32_t caps2;std::memcpy(&caps2,r.video+source+0x70,4);
+                    AstcTexture t;
+                    if(texture_pack_astc_for_dds(r.video+source,size,caps2?0xffffffffu:4u,caps2!=0u,t).empty())out->astc.emplace(r.video+source,std::move(t));
+                }
+            }
+            out->bank=std::move(bank);
+        }catch(const std::exception& e){out->error=e.what();out->bank.reset();}
+    });
+    PendingBank p;p.resource=resource;p.prepared=std::move(work);
+    pending_banks_.push_back(std::move(p));
+}
 void PcSceneRenderer::step_banks(double budget_ms){
+    if(!warm_queue_.empty()){   // up to budget_ms, and ~128 KB per ms so the render thread keeps up as well
+        const system::LoadScope timed("gpu upload");
+        const auto start=std::chrono::steady_clock::now();std::size_t bytes=0;
+        while(!warm_queue_.empty()){
+            const auto h=warm_queue_.front();warm_queue_.pop_front();bytes+=device_.warm(h);
+            if(double(bytes)>=budget_ms*131072.0||std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()>=budget_ms)break;}
+    }
     if(pending_banks_.empty())return;
     OR2_PERF_ZONE("bank queue");
+    const system::LoadScope timed("bank step",std::to_string(pending_banks_.front().resource));
     const auto start=std::chrono::steady_clock::now();
     while(!pending_banks_.empty()){
-        auto& p=pending_banks_.front();
+        // The first whose worker (if it has one) is done; the others keep loading.
+        auto it=pending_banks_.begin();
+        while(it!=pending_banks_.end()&&it->prepared&&!it->prepared->job->ready())++it;
+        if(it==pending_banks_.end())break;
+        auto& p=*it;
         bool done=false;
-        try{done=step_bank(p);}
+        try{std::string error;
+            if(!adopt_prepared(p,error))throw std::runtime_error(error);
+            done=step_bank(p);}
         catch(const std::exception& e){++bank_failures;last_error="bank "+std::to_string(p.resource)+": PMT loader: "+e.what();
-            pending_banks_.erase(pending_banks_.begin());continue;}
-        if(done){const auto resource=p.resource;auto bank=std::move(p.bank);pending_banks_.erase(pending_banks_.begin());install_bank(resource,std::move(bank));}
+            pending_banks_.erase(it);continue;}
+        if(done){const auto resource=p.resource;auto bank=std::move(p.bank);pending_banks_.erase(it);install_bank(resource,std::move(bank));}
         if(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()>=budget_ms)break;
     }
 }
@@ -96,14 +155,17 @@ bool PcSceneRenderer::load_bank(std::uint32_t resource,std::vector<std::uint8_t>
     cancel_unload(resource);
     if(owned_banks_.count(resource)){error.clear();return true;}
     OR2_PERF_ZONE("bank load");
+    const system::LoadScope timed("bank load",std::to_string(resource)+" (drawn before it was ready)");
+    if(system::LoadTrace::get().on)std::fprintf(stderr,"[bank] %u built at its first draw\n",unsigned(resource));
     PendingBank p;
     for(auto it=pending_banks_.begin();it!=pending_banks_.end();++it)
         if(it->resource==resource){p=std::move(*it);pending_banks_.erase(it);break;}   // queued: finish it now
-    if(!p.bank){
+    if(!p.bank&&!p.prepared){
         p.resource=resource;p.bank=open_bank(std::move(pmt),error);
         if(!p.bank)return false;
         pmt_objects_begin_42e490(p.bank->resources,p.cursor);
     }
+    if(p.prepared){p.prepared->job->wait();if(!adopt_prepared(p,error))return false;}
     try{while(!step_bank(p)){}}
     catch(const std::exception& e){error=std::string("PMT loader: ")+e.what();return false;}
     install_bank(resource,std::move(p.bank));
@@ -111,7 +173,7 @@ bool PcSceneRenderer::load_bank(std::uint32_t resource,std::vector<std::uint8_t>
 }
 // PC 42EB30 (448990): a released bank's vertex / index buffers (42E9C0) and textures (42EAC0).
 // `objects` / `textures`: how many the loader has created (a bank still being loaded).
-void PcSceneRenderer::release_bank_objects(Bank& bank,std::uint32_t objects,std::uint32_t textures){
+template<class F> void PcSceneRenderer::each_bank_object(Bank& bank,std::uint32_t objects,std::uint32_t textures,F&& f){
     auto& r=bank.resources;auto s=r.view();
     objects=std::min(objects,r.object_count_0c);
     for(std::uint32_t i=0;i<objects;++i){
@@ -121,15 +183,18 @@ void PcSceneRenderer::release_bank_objects(Bank& bank,std::uint32_t objects,std:
         for(std::int32_t g=0;g<groups;++g){
             const auto group=s.u32(o+0x30)+std::uint32_t(g)*0x2cu;
             for(std::int32_t k=0;k<s.i32(group);++k)
-                if(const auto vb=s.u32(s.u32(o+0x08)+std::uint32_t(g)*16u+std::uint32_t(k)*4u))device_.release(vb);
-            if(const auto ib=s.u32(s.u32(o+0x04)+std::uint32_t(g)*4u))device_.release(ib);
+                if(const auto vb=s.u32(s.u32(o+0x08)+std::uint32_t(g)*16u+std::uint32_t(k)*4u))f(vb);
+            if(const auto ib=s.u32(s.u32(o+0x04)+std::uint32_t(g)*4u))f(ib);
         }
     }
     if(r.texture_table_24){
         const auto table=s.u32(r.texture_table_24);
         textures=std::min(textures,s.u32(8));
-        for(std::uint32_t k=0;k<textures;++k)if(const auto t=s.u32(table+k*4u))device_.release(t);
+        for(std::uint32_t k=0;k<textures;++k)if(const auto t=s.u32(table+k*4u))f(t);
     }
+}
+void PcSceneRenderer::release_bank_objects(Bank& bank,std::uint32_t objects,std::uint32_t textures){
+    each_bank_object(bank,objects,textures,[this](std::uint32_t h){device_.release(h);});
 }
 bool PcSceneRenderer::unload_bank(std::uint32_t resource){
     bool unloaded=false;
@@ -137,7 +202,7 @@ bool PcSceneRenderer::unload_bank(std::uint32_t resource){
         if(it->resource!=resource)continue;
         // A bank still loading: what its loader created so far.
         const auto& c=it->cursor;
-        release_bank_objects(*it->bank,it->textures?0xffffffffu:c.object_95b230,it->textures?c.texture_95b22c:0u);
+        if(it->bank)release_bank_objects(*it->bank,it->textures?0xffffffffu:c.object_95b230,it->textures?c.texture_95b22c:0u);
         pending_banks_.erase(it);unloaded=true;break;
     }
     if(auto it=owned_banks_.find(resource);it!=owned_banks_.end()){
@@ -153,8 +218,12 @@ bool PcSceneRenderer::unload_bank(std::uint32_t resource){
 }
 void PcSceneRenderer::install_bank(std::uint32_t resource,std::unique_ptr<Bank> bank){
     auto& r=bank->resources;
+    // The video section (vertices, textures) is on the device now: its copy goes (the cabinet's memory).
+    // Bank 0x57 keeps it: the particle effects read their textures' sizes there (GetLevelDesc).
+    if(background_loads&&resource!=0x57u){r.video=nullptr;r.video_size=0;std::vector<std::uint8_t>().swap(bank->pmt);}
     bank->model=PcModelBank{resource,r.view(),r.object_count_0c};
     banks_[resource]=&bank->resources;
+    if(background_loads)each_bank_object(*bank,0xffffffffu,0xffffffffu,[this](std::uint32_t h){queue_warm(h);});
     owned_banks_[resource]=std::move(bank);
     for(std::size_t i=0;i<pending_swaps_406630.size();){   // 406630 swaps asked before this bank was resident
         const auto [token,texture]=pending_swaps_406630[i];
@@ -504,7 +573,7 @@ namespace {
 constexpr std::uint32_t ShadowCar=0x7f000000u;   // the shared car work inside the shadow memory
 }
 template<class F> bool PcSceneRenderer::with_shadow(Bytes car,F&& body){
-    PcRaceMemory m;
+    static thread_local PcRaceMemoryPool m_pool;const PcRaceMemoryLease m_lease(m_pool);PcRaceMemory& m=m_lease.memory();
     m.map(ShadowCar,car.data(),car.size());
     m.map(0x899b98u,environment_.lights_899b98.data(),environment_.lights_899b98.size());
     for(auto& [at,bytes]:shadow_.blocks)m.map(at,bytes.data(),bytes.size());
@@ -610,6 +679,8 @@ void PcSceneRenderer::render_frame(driving::PcEventControlState& events,std::uin
     events_=&events;current_mode_=mode_78026c;
     for(const auto id:unload_requests_)unload_bank(id);   // 448990 releases of the last ticks
     unload_requests_.clear();
+    if(background_loads)step_banks(3.0);
+    if(display_begins)display_begins(0u,0u);
     if(clear_colour_89bd5c)frame_.clear_colour_89bd5c=*clear_colour_89bd5c;
     frame_.pause_7d2614=pause_7d2614?*pause_7d2614:0u;
     PcEnvironmentRenderTables tables{Bytes(environment_.lights_899b98.data(),environment_.lights_899b98.size()),
@@ -620,6 +691,7 @@ void PcSceneRenderer::render_frame(driving::PcEventControlState& events,std::uin
         [](void* u,std::uint32_t callback,std::uint32_t work,std::uint32_t event){
             auto& r=*static_cast<Ctx*>(u)->self;
             if(r.trace)r.trace("display",callback);
+            if(r.display_begins)r.display_begins(callback,event);
             struct Timer{PcSceneRenderer& r;std::uint32_t pc;std::chrono::steady_clock::time_point t0;
                 ~Timer(){if(r.profile)r.profile(0u,pc,std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-t0).count()));}};
             const Timer timer{r,callback,r.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{}};

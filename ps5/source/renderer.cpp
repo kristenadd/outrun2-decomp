@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include "system/load_trace.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstring>

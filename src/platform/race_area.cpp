@@ -27,6 +27,7 @@ PcRaceUnmapped::PcRaceUnmapped(std::uint32_t a,std::size_t n):std::out_of_range(
 namespace {
 bool same_regions(const std::vector<PcRaceMemory::Region>& a,const std::vector<PcRaceMemory::Region>& b){
     if(a.size()!=b.size())return false;
+    if constexpr(sizeof(PcRaceMemory::Region)==16u)return a.empty()||std::memcmp(a.data(),b.data(),a.size()*16u)==0;   // 32-bit: no hidden padding
     for(std::size_t i=0;i<a.size();++i)
         if(a[i].base!=b[i].base||a[i].data!=b[i].data||a[i].size!=b[i].size||a[i].writable!=b[i].writable)return false;
     return true;
@@ -54,9 +55,13 @@ std::vector<PcRaceMemory::Piece> pieces_reference(const std::vector<PcRaceMemory
 }
 void PcRaceMemory::build() const {
     OR2_PERF_ZONE("race memory build");
-    // Same list as an earlier build: its table (pieces index the same regions).
-    for(auto& c:cache_)if(!c.regions.empty()&&same_regions(c.regions,regions_)){
-        table_=std::size_t(&c-cache_.data());dirty_=false;last_=0;last2_=0;built_=regions_.size();
+    // Same list as an earlier build: its table (pieces index the same regions). The current one
+    // first: owners that map again before every call mostly map the same.
+    for(std::size_t k=0;k<=cache_.size();++k){
+        const std::size_t e=k?k-1:table_;auto& c=cache_[e];
+        if((k&&e==table_)||c.regions.empty()||!same_regions(c.regions,regions_))continue;
+        if(e!=table_)++build_id_;
+        table_=e;dirty_=false;last_=0;last2_=0;built_=regions_.size();
         overlay_lo_=~0ull;overlay_hi_=0;return;}
     // Sweep over the region edges with the set of covering regions: the
     // newest (highest index) owns the interval up to the next edge.
@@ -82,7 +87,7 @@ void PcRaceMemory::build() const {
         if(!same)throw std::logic_error("PcRaceMemory: sweep table differs from the reference");}
     dirty_=false;last_=0;last2_=0;built_=regions_.size();overlay_lo_=~0ull;overlay_hi_=0;
     auto& c=cache_[cache_next_];cache_next_=(cache_next_+1u)%cache_.size();
-    c.regions=regions_;c.pieces.swap(pieces_);table_=std::size_t(&c-cache_.data());
+    ++build_id_;c.regions=regions_;c.pieces.swap(pieces_);table_=std::size_t(&c-cache_.data());
 }
 const PcRaceMemory::Region* PcRaceMemory::find(std::uint32_t a,std::size_t n) const {
     // Later mappings take precedence (temporary locals, overrides).
@@ -106,22 +111,22 @@ const PcRaceMemory::Region* PcRaceMemory::find(std::uint32_t a,std::size_t n) co
     const auto& pieces_=cache_[table_].pieces;
     if(last_<pieces_.size()){const auto& p=pieces_[last_];if(lo>=p.lo&&hi<=p.hi)return &regions_[p.region];}
     if(last2_<pieces_.size()){const auto& p=pieces_[last2_];if(lo>=p.lo&&hi<=p.hi){std::swap(last_,last2_);return &regions_[p.region];}}
+    auto& hint=cache_[table_].hints[(a>>10)&1023u];
+    if(hint<pieces_.size()){const auto& p=pieces_[hint];if(lo>=p.lo&&hi<=p.hi){last2_=last_;last_=hint;return &regions_[p.region];}}
     std::size_t l=0,h=pieces_.size();
     while(l<h){const auto m=(l+h)/2;if(pieces_[m].hi<=lo)l=m+1;else h=m;}
-    if(l<pieces_.size()&&lo>=pieces_[l].lo&&hi<=pieces_[l].hi){last2_=last_;last_=l;return &regions_[pieces_[l].region];}
+    if(l<pieces_.size()&&lo>=pieces_[l].lo&&hi<=pieces_[l].hi){last2_=last_;last_=l;if(l<0xffffu)hint=std::uint16_t(l);return &regions_[pieces_[l].region];}
     return nullptr;
 }
-std::uint8_t* PcRaceMemory::at(std::uint32_t a,std::size_t n,bool write) const {
+std::uint8_t* PcRaceMemory::at_slow(std::uint32_t a,std::size_t n,bool write) const {
     const auto* r=find(a,n);if(!r)throw PcRaceUnmapped(a,n);
     if(write&&!r->writable)throw std::logic_error(unmapped_text(a,n)+" (read-only)");
+    // at()'s next guess: the table piece just used (not an overlay region).
+    const auto& pieces=cache_[table_].pieces;
+    if(!dirty_&&last_<pieces.size()&&std::size_t(r-regions_.data())==pieces[last_].region&&a>=pieces[last_].lo&&std::uint64_t(a)+n<=pieces[last_].hi){
+fast_[(a>>10)&63u]={pieces[last_].lo,pieces[last_].hi,r->data,r->base,build_id_,r->writable};}
     return r->data+(a-r->base);
 }
-std::uint16_t PcRaceMemory::u16(std::uint32_t a) const {std::uint16_t v;std::memcpy(&v,at(a,2),2);return v;}
-std::uint32_t PcRaceMemory::u32(std::uint32_t a) const {std::uint32_t v;std::memcpy(&v,at(a,4),4);return v;}
-float PcRaceMemory::f32(std::uint32_t a) const {float v;std::memcpy(&v,at(a,4),4);return v;}
-void PcRaceMemory::put16(std::uint32_t a,std::uint16_t v) const {std::memcpy(at(a,2,true),&v,2);}
-void PcRaceMemory::put32(std::uint32_t a,std::uint32_t v) const {std::memcpy(at(a,4,true),&v,4);}
-void PcRaceMemory::putf(std::uint32_t a,float v) const {std::memcpy(at(a,4,true),&v,4);}
 PcRaceAreaState::PcRaceAreaState():data(RaceAreaDataImage,RaceAreaDataImage+(DataEnd-DataBase)){}
 void race_area_map_tables(PcRaceMemory& m){
     for(std::size_t i=0;i<EmbeddedExeRangeCount;++i){

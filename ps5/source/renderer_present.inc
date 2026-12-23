@@ -32,7 +32,7 @@ bool present_frame(RendererImpl& r){
 #endif
         if(!r.start_loading_visible&&r.scene){
             r.device->clear(3u,0xff000000u,1.0f,0u);
-            r.scene(*r.device);
+            {const outrun::system::LoadScope timed("scene");r.scene(*r.device);}
             if(!r.device->errors.empty())throw std::runtime_error(r.device->errors.back());
         }
 #if defined(OR2_PS5_OPENGL) || defined(OR2_PS5_VULKAN)

@@ -1,3 +1,4 @@
+#include "system/load_trace.hpp"
 #include <algorithm>
 #include <cmath>
 #include "platform/sprite_2d_runtime.hpp"
@@ -111,6 +112,7 @@ nullptr,
 "SPRITE/spr_sprani_taextra_cvt_xst.sz"};
 void ensure_bank(NativeRuntimeContext& c,NativeSprite2d& o,PcD3D9Device& device,std::uint32_t bank){
     if(bank>=PcSpriteBankCount||o.bank_status.count(bank))return;
+    const system::LoadScope timed("sprites","bank "+std::to_string(bank));
     auto& b=o.state.banks[bank];
     auto* store=c.event_function36.retail_assets;
     if(!store){o.bank_status[bank]="no retail store";return;}

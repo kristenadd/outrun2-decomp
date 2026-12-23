@@ -1,4 +1,7 @@
 #include "platform/retail_asset_store.hpp"
+#include "system/load_trace.hpp"
+#include "platform/asset_worker.hpp"
+#include <mutex>
 #include "platform/frontend_vehicle_data.hpp"
 #include <array>
 #include <cstdio>
@@ -86,6 +89,7 @@ std::string normalize_relative(std::string path){
 bool inflate_exact(const std::vector<std::uint8_t>& input,std::vector<std::uint8_t>& output,
                    std::size_t max_bytes,std::string* error){
     output.clear();
+    const system::LoadScope timed("inflate");
     if(input.empty()){fail(error,"empty zlib stream");return false;}
     z_stream stream{};
     stream.next_in=const_cast<Bytef*>(reinterpret_cast<const Bytef*>(input.data()));
@@ -125,6 +129,7 @@ namespace {
 // FAT/exFAT/NTFS ignore case; a case-sensitive file system (a PS5 package,
 // Linux) needs each path component matched against the real directory names.
 std::string case_resolved(const std::string& root,const std::string& rel){
+    static std::mutex m;const std::lock_guard<std::mutex> lock(m);   // workers resolve paths too
     static std::map<std::string,std::string> resolved;
     if(const auto it=resolved.find(root+"|"+rel);it!=resolved.end())return it->second;
     std::string dir=root.empty()?".":root,out;
@@ -173,6 +178,7 @@ bool retail_asset_read_relative(RetailAssetStore& store,const std::string& relat
                                 std::vector<std::uint8_t>& bytes,std::size_t max_bytes,
                                 std::string* error){
     if(error)error->clear();
+    const system::LoadScope timed("read",relative);
     const auto path=retail_asset_path(store,relative);
     if(path.empty()){fail(error,"invalid retail relative path");return false;}
     std::FILE* file=std::fopen(path.c_str(),"rb");if(!file){fail(error,"retail file missing");return false;}
@@ -243,12 +249,35 @@ const std::vector<std::uint8_t>* retail_asset_guest_path(
     if(auto it=store.path_cache.find(cache_key);it!=store.path_cache.end()){
         ++store.cache_hits;return &it->second;
     }
+    if(const auto rq=store.requests.find(cache_key);rq!=store.requests.end()){   // asked for earlier: take it
+        const auto r=rq->second;store.requests.erase(rq);r.job->wait();
+        if(!r.bytes->empty()){++store.file_reads;store.bytes_read+=r.bytes->size();
+            return &store.path_cache.emplace(cache_key,std::move(*r.bytes)).first->second;}
+    }
     std::vector<std::uint8_t> bytes;
     const bool ok=inflate_sz?
         retail_asset_read_relative_inflated(store,relative,bytes,128u*1024u*1024u,error):
         retail_asset_read_relative(store,relative,bytes,128u*1024u*1024u,error);
     if(!ok)return nullptr;
     return &store.path_cache.emplace(cache_key,std::move(bytes)).first->second;
+}
+
+bool retail_asset_request(RetailAssetStore& store,const std::string& guest_path,bool inflate_sz){
+    if(!store.background)return true;
+    const auto relative=normalize_relative(guest_path);
+    if(relative.empty())return true;
+    const std::string key=(inflate_sz?"I:":"R:")+relative;
+    if(store.path_cache.count(key))return true;
+    if(const auto it=store.requests.find(key);it!=store.requests.end())return it->second.job->ready();
+    RetailAssetStore::Request r;
+    r.bytes=std::make_shared<std::vector<std::uint8_t>>();r.error=std::make_shared<std::string>();
+    r.job=asset_job([root=store.root,relative,inflate_sz,bytes=r.bytes,error=r.error]{
+        RetailAssetStore own;own.root=root;   // the shared store's caches stay the game thread's
+        try{if(inflate_sz)retail_asset_read_relative_inflated(own,relative,*bytes,128u*1024u*1024u,error.get());
+            else retail_asset_read_relative(own,relative,*bytes,128u*1024u*1024u,error.get());}
+        catch(const std::exception& e){bytes->clear();*error=e.what();}});
+    store.requests.emplace(key,std::move(r));
+    return false;
 }
 
 } // namespace outrun::platform

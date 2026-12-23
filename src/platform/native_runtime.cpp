@@ -1,3 +1,5 @@
+#include "system/load_trace.hpp"
+#include <zlib.h>
 #include "system/dev_hooks.hpp"
 #include "platform/native_runtime.hpp"
 #include "platform/texture_pack.hpp"
@@ -3460,10 +3462,15 @@ std::uint32_t scene_owner_fault_at(NativeStartModeState& start,std::uint32_t at,
     return 1u;
 }
 struct WorldFile {const std::vector<std::uint8_t>* bytes{};std::string path;std::uint32_t crc{};};
-std::uint32_t world_crc32(const std::uint8_t* p,std::size_t n){
-    std::uint32_t c=0xffffffffu;
-    for(std::size_t i=0;i<n;++i){c^=p[i];for(int k=0;k<8;++k)c=(c>>1)^(0xedb88320u&(0u-(c&1u)));}
-    return ~c;
+std::uint32_t world_crc32(const std::uint8_t* p,std::size_t n){return std::uint32_t(crc32(0,p,uInt(n)));}   // zlib: the same CRC-32
+// Port: asks a worker for the file (retail_asset_request); false while it is being read, when the
+// owners below answer "pending" (1), as the PC's do until 44F880.
+bool world_file_ready(NativeRuntimeContext& c,std::uint32_t token){
+    auto* retail=c.event_function36.retail_assets;if(!retail||!retail->background)return true;
+    std::string path;for(std::uint32_t i=0;i<200u;++i){std::uint8_t ch;if(!exe_view().u8(token+i,ch))return true;if(!ch)break;path.push_back(char(ch));}
+    if(path.empty())return true;
+    const bool sz=path.size()>3u&&(path.compare(path.size()-3u,3u,".sz")==0||path.compare(path.size()-3u,3u,".SZ")==0);
+    return retail_asset_request(*retail,path,sz);
 }
 bool world_file(NativeRuntimeContext& c,std::uint32_t token,WorldFile& out){
     const auto* p=exe_view().at(token,1);if(!p)return false;
@@ -3485,6 +3492,7 @@ std::uint32_t native_scene_owner_collision_43dba0(NativeRuntimeContext& c,std::u
     if(lane>3u)return scene_owner_fault_at(start,0x43dba0u,"collision lane outside 0..3");
     auto& state=start.scene_owner_collision_lane_state[lane];
     if(state==2u)return 0u;
+    if(!world_file_ready(c,path))return 1u;
     WorldFile file;
     if(!world_file(c,path,file))return scene_owner_fault_at(start,0x43dba0u,"collision file missing");
     if(state==0u){state=1u;++start.scene_owner_collision_requests;start.scene_owner_missing_service=0x0044f880u;return 1u;}
@@ -3522,6 +3530,8 @@ std::uint32_t native_scene_owner_environment_44aa80(NativeRuntimeContext& c,std:
             if(state==0u){start.scene_owner_environment.admit_absent_lane(std::uint32_t(lane));state=2u;}
             continue;
         }
+        if(state==2u)continue;
+        if(!world_file_ready(c,token))return 1u;
         WorldFile file;
         if(!world_file(c,token,file))return scene_owner_fault_at(start,0x44a0f0u,"environment file missing");
         if(state==0u){state=1u;++start.scene_owner_environment_requests;start.scene_owner_missing_service=0x0044f880u;return 1u;}
@@ -3557,6 +3567,7 @@ std::uint32_t native_scene_owner_geometry_44c310(NativeRuntimeContext& c,std::ui
     auto& identity=start.scene_owner_course_object_identities[lane];
     if(token==0u){if(state==0u){state=2u;bytes.clear();identity={};}return 0u;}
     if(state==2u)return 0u;
+    if(!world_file_ready(c,token))return 1u;
     WorldFile file;
     if(!world_file(c,token,file))return scene_owner_fault_at(start,0x44c310u,"geometry file missing");
     if(state==0u){state=1u;++start.scene_owner_course_object_requests;start.scene_owner_missing_service=0x0044f880u;return 1u;}
@@ -3572,6 +3583,7 @@ std::uint32_t native_scene_owner_object_4f10d0(NativeRuntimeContext& c,std::uint
     auto& state=start.scene_owner_object_states[0];
     if(token==0u){if(state==0u)state=2u;return 0u;}
     if(state==2u)return 0u;
+    if(!world_file_ready(c,token))return 1u;
     WorldFile file;
     if(!world_file(c,token,file))return scene_owner_fault_at(start,0x4f10d0u,"stage object file missing");
     if(state==0u){state=1u;++start.scene_owner_object_requests;start.scene_owner_missing_service=0x0044f880u;return 1u;}
@@ -3594,6 +3606,7 @@ std::uint32_t native_scene_owner_object_4f0430(NativeRuntimeContext& c,std::uint
     auto& state=start.scene_owner_object_states[1];
     if(state==0u){
         if(token==0u){state=2u;return 0u;}
+        if(!world_file_ready(c,token))return 1u;
         WorldFile file;if(!world_file(c,token,file))return scene_owner_fault_at(start,0x4f0430u,"course object table file missing");
         state=1u;++start.scene_owner_object_requests;return 1u;
     }
@@ -4892,17 +4905,15 @@ std::uint32_t run_native_frame_loop(NativeRuntimeContext& c,const NativeRuntimeL
             enhancements::display_preserve(&race_lct,&race_lct,sizeof race_lct,"race lane prediction 7801A8");
             auto& world_lct=c.start_mode.scene_owner_course_world.prediction_storage();
             enhancements::display_preserve(&world_lct,&world_lct,sizeof world_lct,"course world lane prediction");}
-        // Port enhancement: below 60 fps, one tick per panel refresh since the last frame (at least
-        // frame_ticks(), at most 4); 417C7B tests the live mode for its one-tick modes.
+        // Port enhancement: below 60 fps a frame runs several ticks, in step with the panel
+        // (frame_rate.hpp, pace_frame); 417C7B tests the live mode for its one-tick modes.
         if(const auto ticks=enhancements::frame_ticks();ticks>1u){
-            static auto last=std::chrono::steady_clock::now();const auto now=std::chrono::steady_clock::now();
-            const double refreshes=std::chrono::duration<double>(now-last).count()*double(enhancements::panel_hz());last=now;
             const auto mode=c.mode_state.current;
             const bool one_tick=mode==0x20u||mode==0x24u||mode==0x18u;   // 417C7B's one-tick modes: shown every refresh
-            enhancements::pace_frames(one_tick?1u:ticks);
-            fs.frame_ticks=std::uint32_t(std::clamp<long>(std::lround(refreshes),long(ticks),4l));
+            fs.frame_ticks=std::max(ticks,enhancements::pace_frame(one_tick?1u:ticks));
             c.frame_state.mode_78026c=mode;
-        }else enhancements::pace_frames(1u);
+            outrun::system::LoadTrace::get().next_ticks=one_tick?1u:fs.frame_ticks;
+        }
         const auto result=driving::runtime_frame_step_417c7b(c.frame_state,fs);
         ++c.completed_frames;
         if(result.platform_wait_before_next_frame){

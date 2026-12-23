@@ -197,7 +197,7 @@ bool run(NativeRuntimeContext& c,std::uint32_t work,driving::PcMatrixStack& matr
             if(!bank){++r.missing[0x448810u];throw RobotMissing(0x448810u);}
             ++r.routed[k.pc];
             render_reset_states_408880(fl,rr.frame().layer_7d25f0);
-            PcRaceMemory save;auto& particles=c.race_effects.particles;
+            static thread_local PcRaceMemoryPool save_pool;const PcRaceMemoryLease save_lease(save_pool);PcRaceMemory& save=save_lease.memory();auto& particles=c.race_effects.particles;
             save.map(PcParticleState::BssBase,particles.bss.data(),particles.bss.size());
             PcRobFlagDraw draw{r.memory,save,rr.device(),rob_flag_texture_401b80(*bank),
                 [&fl](std::uint32_t a,std::uint32_t v){fl.g.w(a)=v;}};
@@ -231,7 +231,7 @@ bool run(NativeRuntimeContext& c,std::uint32_t work,driving::PcMatrixStack& matr
         case 0x455c10u:++r.routed[k.pc];return std::uint32_t(std::int32_t(std::int8_t(c.race.car_world.commrace_7de418[0x7df10bu-0x7de418u]))+1);
         case 0x45b380u:++r.routed[k.pc];return race_robot_model_flag_45b380(k.args[0]);
         case 0x45bf30u:{++r.routed[k.pc];   // the NAVI stage score mean (7F2560 block)
-            PcRaceMemory nm;auto& hud=native_race_hud(c);nm.map(0x7f2560u,hud.navi.g7f1900.data()+(0x7f2560u-0x7f1900u),0x180u);
+            static thread_local PcRaceMemoryPool nm_pool;const PcRaceMemoryLease nm_lease(nm_pool);PcRaceMemory& nm=nm_lease.memory();auto& hud=native_race_hud(c);nm.map(0x7f2560u,hud.navi.g7f1900.data()+(0x7f2560u-0x7f1900u),0x180u);
             return navi_score_mean_45bf30(nm,k.args[0]);}
         case 0x45c440u:++r.routed[k.pc];return c.race.car_world.heart_mode_7f2428;              // mov eax,[7F2428]
         case 0x46c520u:++r.routed[k.pc];return c.start_mode.frontend_prepare.event_config_7f94c4[4];   // mov eax,[7F94D4] (46C280 / 4EEB50)

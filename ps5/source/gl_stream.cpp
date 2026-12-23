@@ -3,6 +3,7 @@
 #define OR2GL_IMPL 1
 #include "gl_api.hpp"
 #include "gl_stream.hpp"
+#include "system/load_trace.hpp"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -64,8 +66,20 @@ Ring g_ring;
 // ---------------------------------------------------------------- the stream
 template<class T> T get(const std::uint8_t*& p){T v;std::memcpy(&v,p,sizeof(T));p+=sizeof(T);return v;}
 using Op=const std::uint8_t*(*)(const std::uint8_t*);
+// A growing byte buffer that, unlike std::vector, does not zero what resize() adds (it is written
+// right after; ~2-3 MB per race frame).
+class RawBytes {
+    std::unique_ptr<std::uint8_t[]> data_;std::size_t size_{},cap_{};
+public:
+    void reserve(std::size_t n){if(n<=cap_)return;std::unique_ptr<std::uint8_t[]> d(new std::uint8_t[n]);if(size_)std::memcpy(d.get(),data_.get(),size_);data_=std::move(d);cap_=n;}
+    void resize(std::size_t n){if(n>cap_)reserve(std::max(n,cap_*2));size_=n;}
+    std::size_t size()const{return size_;}
+    std::uint8_t* data(){return data_.get();}
+    const std::uint8_t* data()const{return data_.get();}
+    void clear(){size_=0;if(cap_>(std::size_t(12)<<20)){data_.reset();cap_=0;reserve(std::size_t(8)<<20);}}   // a big upload's space goes back
+};
 struct Stream {
-    std::vector<std::uint8_t> bytes;
+    RawBytes bytes;
     template<class T> void put(const T& v){const auto at=bytes.size();bytes.resize(at+sizeof(T));std::memcpy(bytes.data()+at,&v,sizeof(T));}
     void put_bytes(const void* p,std::size_t n){put(n);const auto at=bytes.size();bytes.resize(at+n);if(n)std::memcpy(bytes.data()+at,p,n);}
 };
@@ -154,6 +168,7 @@ bool threaded(){return g_threaded.load();}
 bool on_render_thread(){return g_on_render;}
 void sync(const std::function<void()>& fn){
     if(immediate()){fn();return;}
+    const outrun::system::LoadScope timed("gl sync");
     Job job;job.fn=&fn;
     std::unique_lock<std::mutex> l(g->m);
     g->jobs.push_back(&job);++g->waiting;g->wake.notify_all();
@@ -169,10 +184,20 @@ void start(SDL_Window* window,SDL_GLContext context){
     g->thread=std::thread(loop);
     std::fprintf(stderr,"[gl] render thread started\n");
 }
-namespace {const std::uint8_t* run_swap(const std::uint8_t* p){auto* w=get<SDL_Window*>(p);SDL_GL_SwapWindow(w);return p;}}
-void swap_window(SDL_Window* window){
-    if(immediate()){SDL_GL_SwapWindow(window);return;}
-    auto& s=rec();s.put(Op(&run_swap));s.put(window);
+namespace {
+void swap_at(SDL_Window* w,std::int64_t show){
+    if(show){
+        using Set=unsigned(*)(EGLDisplay,EGLSurface,std::int64_t);
+        static const auto set=reinterpret_cast<Set>(eglGetProcAddress("eglPresentationTimeANDROID"));
+        if(set)set(eglGetCurrentDisplay(),eglGetCurrentSurface(EGL_DRAW),show);
+    }
+    SDL_GL_SwapWindow(w);
+}
+const std::uint8_t* run_swap(const std::uint8_t* p){auto* w=get<SDL_Window*>(p);const auto show=get<std::int64_t>(p);swap_at(w,show);return p;}
+}
+void swap_window(SDL_Window* window,std::int64_t show_ns){
+    if(immediate()){swap_at(window,show_ns);return;}
+    auto& s=rec();s.put(Op(&run_swap));s.put(window);s.put(show_ns);
 }
 #endif
 #ifdef OR2_ANDROID
@@ -180,6 +205,7 @@ void set_swap_interval(int interval){sync([interval]{if(SDL_GL_SetSwapInterval(i
 #endif
 void submit(){
     if(!g||!g_threaded)return;
+    const outrun::system::LoadScope timed("gl wait");   // the render thread / GPU is behind
     std::unique_lock<std::mutex> l(g->m);
     g->done.wait(l,[]{return !g->pending;});   // the render thread has finished the frame before
     if(!g->error.empty()){const auto e=g->error;g->error.clear();throw std::runtime_error(e);}
@@ -207,6 +233,11 @@ const std::uint8_t* run_frame_end(const std::uint8_t* p){g_ring.end_frame();retu
 void uniform_block(unsigned binding,const void* data,std::size_t bytes){
     if(immediate()){g_ring.upload(binding,data,bytes);return;}
     auto& s=rec();s.put(Op(&run_uniform));s.put(binding);s.put_bytes(data,bytes);
+}
+std::uint8_t* uniform_block_reserve(unsigned binding,std::size_t bytes){
+    if(immediate())return nullptr;
+    auto& s=rec();s.put(Op(&run_uniform));s.put(binding);s.put(bytes);
+    const auto at=s.bytes.size();s.bytes.resize(at+bytes);return s.bytes.data()+at;
 }
 void uniform_frame_begin(){if(immediate()){g_ring.begin_frame();return;}rec().put(Op(&run_frame_begin));}
 void uniform_frame_end(){if(immediate()){g_ring.end_frame();return;}rec().put(Op(&run_frame_end));}

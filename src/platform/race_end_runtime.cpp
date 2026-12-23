@@ -225,7 +225,7 @@ std::uint32_t crt_sprintf_5802dd(PcRaceMemory& m,const std::uint32_t* a,std::uin
 template<class F> bool run_end(NativeRuntimeContext& c,F&& body,driving::PcMatrixStack* shared_matrices=nullptr,std::uint32_t* soft_fault=nullptr){
     auto& e=native_race_end(c);
     if(e.fault)return false;
-    PcRaceMemory m;
+    static thread_local PcRaceMemoryPool m_pool;const PcRaceMemoryLease m_lease(m_pool);PcRaceMemory& m=m_lease.memory();
     // EXE read-only ranges (the arcade tables 5C6F00..5C9600 ...); everything below shadows them.
     for(std::size_t i=0;i<EmbeddedExeRangeCount;++i)m.map_const(EmbeddedExeRanges[i].base,EmbeddedExeRanges[i].data,EmbeddedExeRanges[i].size);
     native_race_requests_map(c,m);   // the C2C request manager 7F9460 (variant 5) and its heap
@@ -878,7 +878,7 @@ template<class F> bool run_end(NativeRuntimeContext& c,F&& body,driving::PcMatri
             }
             return 1u;
         case 0x465f70u:case 0x466190u:{                           // ghost record present / its time
-            PcRaceMemory gm;native_race_ghosts(c).map(gm);
+            static thread_local PcRaceMemoryPool gm_pool;const PcRaceMemoryLease gm_lease(gm_pool);PcRaceMemory& gm=gm_lease.memory();native_race_ghosts(c).map(gm);
             const std::uint32_t base=gm.u32(0x7f9224u);
             if(k.pc==0x465f70u)return base&&gm.u32(base+a[0]*0x9cacu)==0x544f484eu?1u:0u;
             const std::uint32_t rec=a[0]*0x9cacu+base;

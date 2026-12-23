@@ -96,8 +96,14 @@ constexpr std::uint32_t ProfAcquire=1,ProfPcFence=2,ProfPcRecord=3,ProfPresent=4
 inline std::uint64_t profile_key(std::uint64_t kind,std::uint32_t event,std::uint32_t pc){return (kind<<56)|(std::uint64_t(event)<<32)|pc;}
 struct ProfileScope {
     std::uint64_t key,t0;
+#if defined(__arm__)&&!defined(__aarch64__)
+    static bool on(std::uint64_t k){return frame_profile_live()||(k>>56)==3u;}   // the renderer's few stay (overlay, totals)
+    explicit ProfileScope(std::uint64_t k):key(k),t0(on(k)?OR2_PROFILE_TICK():0u){}
+    ~ProfileScope(){if(t0)frame_profile().add(key,OR2_PROFILE_TICK()-t0);}
+#else
     explicit ProfileScope(std::uint64_t k):key(k),t0(OR2_PROFILE_TICK()){}
     ~ProfileScope(){frame_profile().add(key,OR2_PROFILE_TICK()-t0);}
+#endif
 };
 // Text summary (ms per race frame, sorted by total time).
 inline void frame_profile_report(std::FILE* f,const FrameProfile& p=frame_profile(),unsigned top=60){

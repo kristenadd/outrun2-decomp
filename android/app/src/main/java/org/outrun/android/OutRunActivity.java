@@ -16,4 +16,13 @@ public class OutRunActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
+
+    // Quitting ends the process. Android would keep it for the next launch, and the game cannot
+    // start twice in one: its state is global (the second start crashed back to the launcher).
+    @Override
+    protected void onDestroy() {
+        final boolean quit = isFinishing();
+        super.onDestroy();
+        if (quit) System.exit(0);
+    }
 }

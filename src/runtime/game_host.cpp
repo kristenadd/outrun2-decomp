@@ -12,6 +12,9 @@
 #include "platform/frontend_ui_resources.hpp"
 #include "platform/pc_screen.hpp"   // race AREA/SKY (events 390/391)
 #include "platform/race_ghosts_runtime.hpp"   // Time Attack ghosts
+#include "system/load_trace.hpp"
+#include "platform/asset_worker.hpp"
+#include "system/exe_image.hpp"
 #include "platform/race_end_runtime.hpp"      // race end modes 19..35
 #include "platform/race_traffic_runtime.hpp"  // the C2C request manager (event 0x190)
 #include "platform/race_course_passes.hpp"
@@ -407,6 +410,37 @@ void frontend_frame(GameHost& s){
         if(!p.set_frontend_visible(visible))s.render_failed=true;}
 }
 
+// The file of a model resource (the PC's table 633558).
+std::string model_resource_path(std::uint32_t id){
+    std::string path;const std::uint32_t token=id<0x223u?pf::exe_image_u32(0x633558u+id*4u):0u;
+    for(std::uint32_t i=0;token&&i<200u;++i){const char ch=char(*pf::exe_image_bytes(token+i,1));if(!ch)break;path.push_back(ch);}
+    return path;
+}
+bool background_loads(GameHost& s){
+    static const bool test=std::getenv("OR2_HOST_BACKGROUND_LOADS")!=nullptr;   // host checks
+    return test||(s.presenter&&s.presenter->background_loads());
+}
+// START's own requests (49B870's cars and drivers, its resource list), built while its loading
+// picture is up, as the PC does; the port built each at its first draw (up to 0.7 s on the cabinet).
+// True while some are still loading.
+bool preload_start(GameHost& s){
+    if(!s.runtime||!s.pc_scene||!background_loads(s))return false;
+    auto& st=s.runtime->start_mode;auto& scene=*s.pc_scene;
+    for(const auto id:st.scene_owner_list_836850)scene.prepare_bank(id,model_resource_path(id));
+    const auto sheet=[&](std::uint32_t id){   // SPRANI: a race HUD's sheets
+        auto& sheets=pf::native_sprite2d(*s.runtime);
+        if(sheets.bank_status.count(id))return;
+        pf::native_sprite2d_ensure_bank(*s.runtime,scene.flush_context().device,id);
+        for(const auto t:sheets.state.banks[id].textures)scene.queue_warm(t);};
+    for(std::uint32_t k=0;k<st.scene_owner_resource_count&&k<st.scene_owner_resource_ids.size();++k){
+        const auto id=st.scene_owner_resource_ids[k];
+        if(id==0x2bu||id==0x2du||id==0x3eu)sheet(id);
+        else scene.prepare_bank(id,model_resource_path(id));
+    }
+    if(s.runtime->game_mode.game_variant==5u)sheet(0x46u);   // the requests' hearts and balloons (not on START's list)
+    scene.step_banks(25.0);
+    return scene.banks_pending()||scene.warm_pending();
+}
 std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::size_t){
     auto& s=*static_cast<GameHost*>(user);
     ++s.calls;
@@ -432,6 +466,14 @@ std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::s
     const std::uint32_t preset=s.runtime?s.runtime->start_mode.course_preset:0u;
     if(start_loading&&!p.set_start_loading_scene(preset<4u?LoadingScene[preset]:0u))s.render_failed=true;
     if(!p.set_start_loading_visible(start_loading))s.render_failed=true;
+    if(s.pc_scene&&s.retail&&!s.pc_scene->background_loads&&background_loads(s)){
+        s.pc_scene->background_loads=s.retail->background=true;s.pc_scene->asset_root=s.retail->root;}
+    if(outrun::system::LoadTrace::get().on){static bool was=false;if(was&&!start_loading&&s.runtime){
+        const auto& st=s.runtime->start_mode;std::string ids;
+        for(std::uint32_t k=0;k<st.scene_owner_resource_count&&k<st.scene_owner_resource_ids.size();++k)ids+=" "+std::to_string(st.scene_owner_resource_ids[k]);
+        ids+=" |";for(const auto v:st.scene_owner_list_836850)ids+=" "+std::to_string(v);
+        std::fprintf(stderr,"[bank] START resources:%s\n",ids.c_str());}
+      was=start_loading;}
     // The OUTRUN2SP menus' loading screen (sky and clock, 4B72F0 from mode 7): mode 10 (48AE90)
     // loads packs 2E / 12 / 15 / 2F and the attract car in states 0..5 ([830368]) and lets the
     // screen go at 6. The platform may work behind it (GLES: the precompile list), as behind START's.
@@ -458,8 +500,15 @@ std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::s
      if(trace&&s.runtime){
          static auto last=std::chrono::steady_clock::now();
          const auto now=std::chrono::steady_clock::now();
-         const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(now-last).count();last=now;
-         if(ms>50)std::fprintf(stderr,"[trace] frame %llu took %lld ms (mode %u)\n",(unsigned long long)s.game_frames,(long long)ms,unsigned(s.runtime->mode_state.current));
+         const auto ms=std::chrono::round<std::chrono::milliseconds>(now-last).count();last=now;
+         auto& load=outrun::system::LoadTrace::get();
+         if(ms>50){std::fprintf(stderr,"[trace] frame %llu took %lld ms (mode %u) ticks %u draw %.0f cpu %.0f faults %ld\n",(unsigned long long)s.game_frames,(long long)ms,unsigned(s.runtime->mode_state.current),load.ticks,load.total("draw"),load.cpu_ms(),load.major_faults());
+             load.print(stderr);}
+         // Ordinary race frames: the mean frame, and how much of it was drawing.
+         if(s.runtime->mode_state.current==16u){load.sum_ms+=double(ms);load.sum_draw+=load.total("draw");load.sum_ticks+=load.ticks;
+             if(++load.frames==300u){std::fprintf(stderr,"[pace] race: %.1f ms/frame (%.1f fps), draw %.1f ms, game speed %.0f%% of 60 ticks/s\n",
+                 load.sum_ms/300,300000/std::max(1.0,load.sum_ms),load.sum_draw/300,load.sum_ticks*100000/60/std::max(1.0,load.sum_ms));load.sum_ms=load.sum_draw=load.sum_ticks=0;load.frames=0;}}
+         load.ticks=load.next_ticks;load.frame();
          {const auto& f=s.runtime->event_function36;static std::uint32_t ui=0,title=0;
           if(f.frontend_ui_missing_pc!=ui||f.title_last_missing_service!=title){ui=f.frontend_ui_missing_pc;title=f.title_last_missing_service;
               std::fprintf(stderr,"[trace] frame %llu mode %u frontend ui missing %x title missing %x\n",(unsigned long long)s.game_frames,unsigned(s.runtime->mode_state.current),ui,title);}}
@@ -497,7 +546,7 @@ std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::s
            s.pc_scene->render_frame(s.runtime->event_state,s.runtime->mode_state.current);}))s.render_failed=true;
     bool drawn=false;
     {ProfileScope prof(profile_key(ProfileRenderer,0,ProfDrawTotal));
-     trace_mark("draw");drawn=!s.render_failed&&p.draw();trace_mark("drawn");
+     trace_mark("draw");{const outrun::system::LoadScope timed("draw");drawn=!s.render_failed&&p.draw();}trace_mark("drawn");
      // START's loading picture / the 2SP menus' loading screen stays up (the game held) while the
      // platform still works behind it.
      // Testing (OR2_HOST_LOADING_HOLD_MS=N): each loading screen also stays up at least N ms.
@@ -507,7 +556,8 @@ std::uint32_t frame_call(void* user,std::uint32_t pc,const std::uint32_t*,std::s
      if(loading&&!was_loading)loading_since=std::chrono::steady_clock::now();
      was_loading=loading;
      auto test_hold=[&]{return hold_ms>0&&std::chrono::steady_clock::now()-loading_since<std::chrono::milliseconds(hold_ms);};
-     while(drawn&&loading&&(p.loading_busy()||test_hold()))drawn=p.draw();}
+     if(start_loading)preload_start(s);
+     while(drawn&&loading&&(p.loading_busy()||(start_loading&&preload_start(s))||test_hold()))drawn=p.draw();}
     if(!s.render_failed&&!drawn){
         s.render_failed=true;
     }else if(!s.render_failed&&s.runtime&&s.frontend_visible&&s.runtime->mode_state.current==32u){
@@ -944,6 +994,7 @@ void input_sample(void* user,pf::NativeInputState& out){
 void event_invoke(void* user,std::uint32_t callback,std::uint32_t work,std::uint32_t event_id){
     auto& s=*static_cast<GameHost*>(user);
     ++s.event_callbacks;s.last_event=event_id;s.last_callback=callback;
+    if(s.runtime)pf::native_race_traffic_event(*s.runtime,callback,event_id);
     if(autoplay().trace){char t[32];std::snprintf(t,sizeof t,"e%u:%x",unsigned(event_id),unsigned(callback));trace_mark(t);}
     ProfileScope prof(profile_key(ProfileEvent,event_id,callback));
     if(event_id==405u&&callback==0x49e490u)++s.event_405_init;
@@ -1166,6 +1217,7 @@ void attach_pc_scene(GameHost& host,pf::NativeRuntimeContext& context,pf::Retail
         return pf::native_ghost_car_display(context,scene,callback,work)||pf::native_race_objects_display(context,scene,callback,work)   // + course objects (OSO)
             ||pf::native_race_requests_display(context,scene,callback,work);};   // + the C2C request manager 46C210 (variant 5)
     context.race.robots.renderer=&scene;
+    scene.display_begins=[&context](std::uint32_t callback,std::uint32_t event){pf::native_race_traffic_event(context,callback,event);};
     context.event_function36.frontend_sprites.bind_missing=[&context](std::uint32_t bank){   // START's SPRANI banks (2B: HUD sprites)
         std::string error;const bool ok=pf::native_sprani_bind_bank(context,bank,error);
         if(!ok)std::fprintf(stderr,"SPRANI bank %x not bound for the pool: %s\n",unsigned(bank),error.c_str());
@@ -1278,7 +1330,22 @@ bool open_frontend(GameHost& host,pf::NativeRuntimeContext& context,pf::RetailAs
     // Start the PCM timeline on that frame, not before those startup reads.
     host.audio_open=true;host.audio_clock_started=false;host.audio_dropped=0;audio_thread().start(host);
     // PC sound driver (95B248 set by 42EBF0, slots emptied by 424600).
-    context.pc_sound.read_file=[&host](const std::string& name,std::vector<std::uint8_t>& bytes,std::string& e){return read_sound_file(host,name.c_str(),bytes,e);};
+    // Port: sound banks read by a worker (background_loads).
+    struct SoundRead { std::shared_ptr<pf::AssetJob> job;std::vector<std::uint8_t> bytes; };
+    static std::map<std::string,std::shared_ptr<SoundRead>> sound_reads;
+    context.pc_sound.file_ready=[&host](const std::string& name){
+        if(!host.retail||!host.retail->background)return true;
+        auto& r=sound_reads[name];
+        if(!r){r=std::make_shared<SoundRead>();
+            r->job=pf::asset_job([out=r.get(),keep=r,root=host.retail->root,name]{
+                pf::RetailAssetStore own;own.root=root;std::string e;
+                if(!pf::retail_asset_read_relative(own,"Sound/"+name,out->bytes,64u*1024u*1024u,&e))out->bytes.clear();});}
+        return r->job->ready();};
+    context.pc_sound.read_file=[&host](const std::string& name,std::vector<std::uint8_t>& bytes,std::string& e){
+        if(const auto it=sound_reads.find(name);it!=sound_reads.end()){
+            const auto r=it->second;sound_reads.erase(it);r->job->wait();
+            if(!r->bytes.empty()){bytes=std::move(r->bytes);return true;}}
+        return read_sound_file(host,name.c_str(),bytes,e);};
     context.pc_sound.ready=true;context.pc_sound.boot_424600();host.menu_audio.bind_driver(&context.pc_sound);
     fe.title_widgets->effect(&host,menu_effect);fe.title_widgets->volume(&host,menu_volume);fe.license_owners->platform(&host,menu_platform);
     state.frontend_effect_user=&host;state.frontend_effect=menu_effect;

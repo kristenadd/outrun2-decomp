@@ -1,3 +1,7 @@
+#include <utility>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <cstdint>
 #include "system/exe_image.hpp"
 #include <algorithm>
@@ -40,12 +44,30 @@ struct Session {
 constexpr std::uint32_t ReturnSentinel=0xfffffff0u;
 constexpr std::uint32_t DeviceSlots=128u;
 std::string hex(std::uint32_t v){char t[16];std::snprintf(t,sizeof t,"%X",v);return t;}
+// The modules' function and stack-pop tables (static data, thousands of entries) by address: a
+// linear search per call was ~7% of a Clarissa race on the cabinet. The first entry of an address
+// counts, as in the search.
+struct ModuleIndex { std::unordered_map<std::uint32_t,or2x86::Fn> functions;std::unordered_map<std::uint32_t,std::uint32_t> pops; };
+const ModuleIndex& module_index(const TranslatedModule& mod){
+    using Key=std::pair<const void*,const void*>;
+    static std::mutex m;static std::map<Key,std::unique_ptr<ModuleIndex>> all;
+    thread_local Key last{};thread_local const ModuleIndex* last_index=nullptr;
+    const Key key{mod.functions,mod.pops};
+    if(last_index&&last==key)return *last_index;
+    const std::lock_guard<std::mutex> lock(m);
+    auto& index=all[key];
+    if(!index){
+        index=std::make_unique<ModuleIndex>();
+        for(const auto* f=mod.functions;f&&f->fn;++f)index->functions.emplace(f->pc,f->fn);
+        for(const auto* p=mod.pops;p&&p->pc;++p)index->pops.emplace(p->pc,p->bytes);
+    }
+    last=key;last_index=index.get();return *index;
+}
 or2x86::Fn find(const TranslatedModule& mod,std::uint32_t pc){
-    for(const auto* f=mod.functions;f&&f->fn;++f)if(f->pc==pc)return f->fn;
-    return nullptr;
+    const auto& f=module_index(mod).functions;const auto it=f.find(pc);return it==f.end()?nullptr:it->second;
 }
 std::uint32_t pops(const TranslatedModule& mod,std::uint32_t pc){
-    for(const auto* p=mod.pops;p&&p->pc;++p)if(p->pc==pc)return p->bytes;
+    const auto& p=module_index(mod).pops;if(const auto it=p.find(pc);it!=p.end())return it->second;
     std::uint32_t body;if(translated_scalar_deleting_dtor(pc,body))return 4u;   // RET 4
     return 0u;
 }

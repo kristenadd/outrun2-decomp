@@ -1,4 +1,6 @@
 #include "enhancements/frame_rate.hpp"
+#include <thread>
+#include <chrono>
 #include "driving/pc_matrix_stack.hpp"
 #include "driving/pc_wrecker.hpp"
 #include <algorithm>
@@ -35,9 +37,25 @@ void restore_preserved(){
     }
 }
 }
-namespace {std::uint32_t g_frame_ticks=1;float g_panel_hz=60.f;FramePacingHook g_pacing{};unsigned g_paced=1;}
-void set_frame_pacing_hook(FramePacingHook hook){g_pacing=hook;g_paced=1;}
-void pace_frames(unsigned refreshes){if(refreshes!=g_paced){g_paced=refreshes;if(g_pacing)g_pacing(refreshes);}}
+namespace {std::uint32_t g_frame_ticks=1;float g_panel_hz=60.f;std::int64_t g_show_time=0;}
+std::uint32_t pace_frame(std::uint32_t least){
+    using clock=std::chrono::steady_clock;
+    const auto ns=[](clock::time_point t){return std::int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());};
+    static std::int64_t due=0;   // when this frame should start
+    const std::int64_t period=std::int64_t(1e9/double(g_panel_hz));
+    std::int64_t now=ns(clock::now());
+    if(least<=1u){due=0;g_show_time=0;return 1u;}
+    if(!due||now-due>7*period)due=now;   // the first, or after a stall: not caught up (the extra ticks would make the next frames late too)
+    if(now<due){std::this_thread::sleep_for(std::chrono::nanoseconds(due-now));now=due;}
+    const auto late=std::uint32_t((now-due+period/2)/period);
+    const auto ticks=std::min<std::uint32_t>(least+late,4u);
+    // Built within its refreshes, drawn by the render thread and the GPU in the two after.
+    g_show_time=due+(std::int64_t(least)+2)*period-period/2;
+    due+=std::int64_t(ticks)*period;
+    if(due<now)due=now;   // over the 4 ticks: the rest is dropped
+    return ticks;
+}
+std::int64_t frame_show_time(){return g_show_time;}
 std::uint32_t frame_ticks(){return g_frame_ticks;}
 float panel_hz(){return g_panel_hz;}
 void set_panel_hz(float hz){if(hz>=30.f&&hz<=240.f)g_panel_hz=hz;}

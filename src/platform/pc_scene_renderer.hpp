@@ -1,4 +1,7 @@
 #pragma once
+#include <deque>
+#include "platform/asset_worker.hpp"
+#include "platform/texture_pack.hpp"
 #include <algorithm>
 // Owner of the ported PC renderer state for the native runtime: renderer
 // globals, render queues, the 89B564 matrix stack, the SCN_ENV environment,
@@ -98,6 +101,19 @@ public:
     // first traffic car: 200-300 ms on the console).
     bool queue_bank(std::uint32_t resource,std::vector<std::uint8_t> pmt,std::string& error);
     bool bank_queued(std::uint32_t resource)const;
+    // Port (background_loads): as queue_bank, but a worker reads and inflates the file (a guest path
+    // such as \\CARS\\obj_othcar_pmt.sz, under asset_root) and its textures' ASTC files; step_banks
+    // only creates the device objects once it is done.
+    void prepare_bank(std::uint32_t resource,const std::string& guest_path);
+    bool bank_prepared(std::uint32_t resource)const;       // queued, and its worker has finished
+    bool banks_pending()const{return !pending_banks_.empty();}
+    // Device objects to send to the GPU ahead of their first draw (PcD3D9Device::warm), a few per
+    // step_banks; warm_pending: some are left.
+    void queue_warm(std::uint32_t handle){if(handle)warm_queue_.push_back(handle);}
+    bool warm_pending()const{return !warm_queue_.empty();}
+    bool background_loads{};std::string asset_root;
+    // Called before each display callback (0: a frame begins) with its event.
+    std::function<void(std::uint32_t callback,std::uint32_t event)> display_begins;
     void step_banks(double budget_ms);
     // PC 42EB30 (448990 release): frees a loaded or loading bank's device objects (buffers,
     // textures) and memory; false when it is neither. A later request loads it again.
@@ -197,9 +213,13 @@ private:
     void push_lists();
     struct Bank { std::vector<std::uint8_t> pmt; PcPmtResources resources; PcModelBank model; };
     std::map<std::uint32_t,std::unique_ptr<Bank>> owned_banks_;
-    struct PendingBank { std::uint32_t resource{}; std::unique_ptr<Bank> bank; PcPmtLoadCursor cursor{}; bool textures{}; };
+    struct PreparedBank { std::shared_ptr<AssetJob> job; std::unique_ptr<Bank> bank; std::string error; std::map<const std::uint8_t*,AstcTexture> astc; };
+    struct PendingBank { std::uint32_t resource{}; std::unique_ptr<Bank> bank; PcPmtLoadCursor cursor{}; bool textures{}; std::shared_ptr<PreparedBank> prepared{}; };
+    std::deque<std::uint32_t> warm_queue_;
+    template<class F> void each_bank_object(Bank& bank,std::uint32_t objects,std::uint32_t textures,F&& f);
+    bool adopt_prepared(PendingBank& p,std::string& error);   // the worker's bank becomes the pending one
     std::vector<PendingBank> pending_banks_;
-    std::unique_ptr<Bank> open_bank(std::vector<std::uint8_t> pmt,std::string& error);
+    static std::unique_ptr<Bank> open_bank(std::vector<std::uint8_t> pmt,std::string& error);
     bool step_bank(PendingBank& p);                  // one object or texture; true when the bank is complete
     void install_bank(std::uint32_t resource,std::unique_ptr<Bank> bank);
     void release_bank_objects(Bank& bank,std::uint32_t objects,std::uint32_t textures);

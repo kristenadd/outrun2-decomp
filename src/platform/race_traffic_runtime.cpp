@@ -92,6 +92,7 @@ void racers_out(NativeRuntimeContext& c,NativeRaceTraffic& t){
 }
 void map_memory(NativeRuntimeContext& c,NativeRaceTraffic& t){
     OR2_PERF_ZONE("traffic map_memory");
+    t.map_shared=false;++t.map_serial;++t.maps_built;
     auto& m=t.memory;m.clear();
     native_race_requests_map(c,m);   // first: the area regions and the cells below shadow its words
     // The AREA owner's PC memory as its last callback built it: EXE ranges, the
@@ -126,7 +127,8 @@ void map_memory(NativeRuntimeContext& c,NativeRaceTraffic& t){
     m.map(0x804388u,reinterpret_cast<std::uint8_t*>(&r.per_lap_804388),2);
     m.map(0x8037bcu,reinterpret_cast<std::uint8_t*>(&c.race.manager.word_8037bc),2);
     put32(t.cell_680ad4.data(),r.v680ad4);put32(t.cell_680ad8.data(),r.v680ad8);
-    if(std::getenv("OR2_680AD4_TRACE")){static std::uint32_t last=~0u;if(last!=r.v680ad4){last=r.v680ad4;std::fprintf(stderr,"[680ad4] traffic %u/%u\n",r.v680ad4,r.v680ad8);}}
+    static const bool trace_680ad4=std::getenv("OR2_680AD4_TRACE")!=nullptr;
+    if(trace_680ad4){static std::uint32_t last=~0u;if(last!=r.v680ad4){last=r.v680ad4;std::fprintf(stderr,"[680ad4] traffic %u/%u\n",r.v680ad4,r.v680ad8);}}
     m.map(0x680ad4u,t.cell_680ad4.data(),4);m.map(0x680ad8u,t.cell_680ad8.data(),4);
     put32(t.seeds_6a4e2c.data(),r.seed_6a4e2c);m.map(0x6a4e2cu,t.seeds_6a4e2c.data(),t.seeds_6a4e2c.size());
     put32(t.cell_64e190.data(),std::uint32_t(r.v64e190));put32(t.cell_64e194.data(),std::uint32_t(r.v64e194));
@@ -208,6 +210,35 @@ void map_memory(NativeRuntimeContext& c,NativeRaceTraffic& t){
         if(!m.mapped(0x7dd138u,1))m.map(0x7dd138u,&w.slot_7dd138,1);
         m.map(0x7f1938u,reinterpret_cast<std::uint8_t*>(&w.clock_7f1938),4);
     }
+}
+// The memory map of a car's or course object's control: the one the last such control left when only
+// the event loop ran since (it writes the slots it passes: those are mirrored again), else built.
+void share_map(NativeRuntimeContext& c,NativeRaceTraffic& t){
+    if(!t.map_shared){map_memory(c,t);t.map_mark=t.memory.mark();t.map_event=t.event_now;return;}
+    t.memory.release(t.map_mark);
+    const auto from=std::min(t.map_event,t.event_now),to=std::min<std::uint32_t>(std::max(t.map_event,t.event_now),409u);
+    for(std::uint32_t id=from;id<=to;++id){
+        const auto& s=c.event_state.slots[id];
+        std::memcpy(t.events_799b30.data()+id*0x3cu,&s.descriptor_token,0x3c);
+        if(id<t.flags_79fb48.size())t.flags_79fb48[id]=s.flags;
+    }
+    t.map_event=t.event_now;++t.maps_shared;
+    static const bool check=std::getenv("OR2_TRAFFIC_MAP_CHECK")!=nullptr;
+    if(!check)return;
+    // Proof (host runs): the full map must come out the same, and every word it mirrors too.
+    const auto regions=t.memory.regions();
+    std::vector<std::vector<std::uint8_t>> words;
+    for(const auto& r:regions)words.emplace_back(r.data,r.data+std::min<std::size_t>(r.size,0x8000u));
+    map_memory(c,t);t.map_mark=t.memory.mark();t.map_event=t.event_now;
+    const auto& now=t.memory.regions();
+    static unsigned bad=0;static std::uint64_t checked=0;++checked;
+    bool same=now.size()==regions.size();std::uint32_t at=0;
+    for(std::size_t k=0;same&&k<now.size();++k){
+        same=now[k].base==regions[k].base&&now[k].data==regions[k].data&&now[k].size==regions[k].size&&now[k].writable==regions[k].writable
+            &&std::memcmp(now[k].data,words[k].data(),words[k].size())==0;
+        at=now[k].base;}
+    if(!same&&++bad<=20)std::fprintf(stderr,"[map check] differs at region %x (%zu / %zu regions, event %u)\n",at,regions.size(),now.size(),t.event_now);
+    if(checked%50000u==0u)std::fprintf(stderr,"[map check] %llu shared maps checked, %u differ\n",(unsigned long long)checked,bad);
 }
 void ints_out(NativeRuntimeContext& c,NativeRaceTraffic& t){
     auto& r=c.mission.racers;
@@ -1146,17 +1177,20 @@ struct Run {
         missing(pc,"traffic service not ported");
     }
 };
-template<class F> bool run_traffic(NativeRuntimeContext& c,driving::PcMatrixStack& matrices,F&& body){
+template<class F> bool run_traffic(NativeRuntimeContext& c,driving::PcMatrixStack& matrices,F&& body,bool share=false){
     auto& t=native_race_traffic(c);
     if(t.latched){++t.skipped;return true;}
     const auto depth=matrices.depth;
     Run run{c,t,matrices};
     try{
-        map_memory(c,t);racers_in(c,t);
+        if(share)share_map(c,t);else map_memory(c,t);
+        const auto serial=t.map_serial;t.map_shared=false;
+        racers_in(c,t);
         PcRaceContext ctx{t.memory,matrices,[&](const PcRaceCall& k){return run(k);},nullptr};
         run.ctx=&ctx;
         body(ctx);
         racers_out(c,t);ints_out(c,t);
+        t.map_shared=share&&t.map_serial==serial;
         return true;
     }catch(const TrafficUnported& e){t.fault=e.pc;t.error=e.what();}
     catch(const PcRaceUnmapped& e){t.fault=e.address;t.error=std::string("unmapped PC address: ")+e.what();}
@@ -1380,12 +1414,15 @@ template<class F> bool run_objects(NativeRuntimeContext& c,driving::PcMatrixStac
     const auto depth=matrices.depth;
     Run run{c,t,matrices};run.renderer=renderer;
     try{
-        map_memory(c,t);racers_in(c,t);
+        share_map(c,t);   // (the lights below are mapped after its mark)
+        const auto serial=t.map_serial;t.map_shared=false;
+        racers_in(c,t);
         if(renderer)t.memory.map(0x899b98u,renderer->environment().lights_899b98.data(),renderer->environment().lights_899b98.size());
         PcRaceContext ctx{t.memory,matrices,[&](const PcRaceCall& k){return run(k);},draws};
         run.ctx=&ctx;
         body(ctx);
         racers_out(c,t);ints_out(c,t);
+        t.map_shared=t.map_serial==serial;
         return true;
     }catch(const TrafficUnported& e){t.object_fault=e.pc;t.object_error=e.what();}
     catch(const PcRaceUnmapped& e){t.object_fault=e.address;t.object_error=std::string("unmapped PC address: ")+e.what();}
@@ -1396,6 +1433,11 @@ template<class F> bool run_objects(NativeRuntimeContext& c,driving::PcMatrixStac
         unsigned(c.mode_state.current),unsigned(c.game_mode.game_variant),unsigned(t.last_routed_pc));
     return false;
 }
+}
+void native_race_traffic_event(NativeRuntimeContext& c,std::uint32_t callback,std::uint32_t event_id){
+    if(!c.race_traffic)return;
+    auto& t=*c.race_traffic;t.event_now=event_id;
+    if(callback!=0x47e780u&&!object_control_callback(callback)&&!object_display_callback(callback))t.map_shared=false;
 }
 bool native_race_traffic_object_invoke(NativeRuntimeContext& c,std::uint32_t callback,driving::PcMatrixStack& matrices){
     if(!object_control_callback(callback)||std::getenv("OR2_NO_OBJECTS"))return false;
@@ -1576,8 +1618,11 @@ bool requests_model_request(NativeRuntimeContext& c,std::uint32_t id){
     std::string path;const std::uint32_t token=exe_image_u32(0x633558u+id*4u);
     for(std::uint32_t i=0;token&&i<200u;++i){const char ch=char(*exe_image_bytes(token+i,1));if(!ch)break;path.push_back(ch);}
     auto* retail=c.event_function36.retail_assets;std::string error;
+    auto& area=native_race_area(c);
+    if(auto* r=c.race.robots.renderer;r&&r->background_loads&&!path.empty()){   // port: loaded by a worker
+        r->prepare_bank(id,path);area.requested.insert(id);area.released.erase(id);return true;}
     if(!retail||path.empty()||!retail_asset_guest_path(*retail,path,true,&error))return false;
-    auto& area=native_race_area(c);area.requested.insert(id);area.released.erase(id);return true;
+    area.requested.insert(id);area.released.erase(id);return true;
 }
 // 481590 (46C4D0, ECX = 7F9460): +E8 > 1 -> 1; state 0 requests (448AD0 mode 7) the 64F090
 // resources whose +B0 flag is 1, state 1, 0; state 1 -> 2 and 1 once they are all resident.
@@ -1993,7 +2038,7 @@ bool native_race_traffic_car_invoke(NativeRuntimeContext& c,std::uint32_t callba
     if(callback==0x470560u){   // 470560 destroy: [car+10D0] = -1 (as the module's own event services)
         ++t.car_destroys;run_traffic(c,matrices,[&](PcRaceContext& ctx){ctx.m.put32(work+0x10d0u,0xffffffffu);});return true;}
     if(callback!=0x47e780u){++t.car_inits;run_traffic(c,matrices,[&](PcRaceContext& ctx){traffic_car_init(ctx,callback,work);});}
-    else{++t.car_controls;run_traffic(c,matrices,[&](PcRaceContext& ctx){traffic_car_control_47e780(ctx,work);});}
+    else{++t.car_controls;run_traffic(c,matrices,[&](PcRaceContext& ctx){traffic_car_control_47e780(ctx,work);},true);}
     return true;
 }
 std::string native_race_traffic_status(const NativeRuntimeContext& c){

@@ -17,16 +17,17 @@ std::uint32_t display_rate();
 void set_display_rate(std::uint32_t);
 // Below 60 (30: the Arcade1Up cabinet's Mali-G52): frames of several ticks, so the game keeps its
 // speed while fewer frames are drawn. frame_ticks() is the ticks per frame aimed at (2 at 30 fps;
-// 1 otherwise); the frame loop runs one tick per panel refresh since the last frame (panel_hz,
-// at least frame_ticks(), at most 4), so a frame that misses a refresh catches up. The menu and
-// loading modes keep one tick per frame, as on the PC (417C7B).
+// 1 otherwise). A frame of n ticks takes n panel refreshes (panel_hz): the frame loop waits for its
+// turn when it is early, and runs an extra tick per refresh it is late (at most 4 in all; a stall is
+// dropped, not caught up). The menu and loading modes keep one tick per frame, as on the PC (417C7B).
 std::uint32_t frame_ticks();
 float panel_hz();void set_panel_hz(float);
-// Panel refreshes per shown frame (the swap interval): 2 in the frames of several ticks, 1 in the
-// one-tick modes (menus run 60 frames per second). The platform's hook applies a change.
-using FramePacingHook=void(*)(unsigned refreshes);
-void set_frame_pacing_hook(FramePacingHook);
-void pace_frames(unsigned refreshes);   // calls the hook when the value changes
+// Waits for the frame's turn and answers its ticks. `least`: frame_ticks(), or 1 in a one-tick mode
+// (those are paced by the screen's vsync alone).
+std::uint32_t pace_frame(std::uint32_t least);
+// When the frame being made should appear (steady_clock ns; 0: as soon as it is ready): an even
+// cadence on a panel the frame rate does not divide into swap intervals (Android has only 1).
+std::int64_t frame_show_time();
 // display_rate() above 60: 417C7B may run frames without a tick.
 bool display_frames();
 // 634B34 for the display builders: 1.0 during ticks; after them, the time of

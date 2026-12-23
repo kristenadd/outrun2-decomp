@@ -99,6 +99,9 @@ std::size_t astc_level_bytes(std::uint32_t w,std::uint32_t h,std::uint32_t block
 bool astc_ktx_write(const std::filesystem::path&,const AstcTexture&,std::string& error);
 // Reads at most max_levels levels (0: all).
 bool astc_ktx_read(const std::filesystem::path&,std::uint32_t max_levels,AstcTexture&,std::string& error);
+// The pack's ASTC file for the DDS at `dds` (`size` bytes) with the levels D3DX would build for
+// `mip_levels`; "" and the texture, or why not. Any thread.
+std::string texture_pack_astc_for_dds(const std::uint8_t* dds,std::size_t size,std::uint32_t mip_levels,bool cube,AstcTexture& out);
 bool texture_pack_astc_enabled();
 // The number of .ktx files under <root>/textures/load (0: no ASTC pack).
 std::size_t texture_pack_astc_count(const std::string& root);

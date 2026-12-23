@@ -169,6 +169,22 @@ std::filesystem::path texture_pack_find_astc(const std::string& root,std::uint32
     const auto it=index.astc.find(name);
     return it==index.astc.end()?std::filesystem::path{}:it->second;
 }
+std::string texture_pack_astc_for_dds(const std::uint8_t* dds,std::size_t size,std::uint32_t mip_levels,bool cube,AstcTexture& a){
+    if(!dds||size<0x80u||std::memcmp(dds,"DDS ",4)!=0)return "not a DDS";
+    const std::uint32_t h=rd32(dds+12),w=rd32(dds+16);
+    if(!w||!h)return "no size";
+    const auto hash=button_prompts_xxh32(dds,size);
+    // The levels pc_d3dx_texture_from_file builds for this request.
+    std::uint32_t chain=1;for(std::uint32_t x=w,y=h;x>1||y>1;x=std::max(1u,x/2),y=std::max(1u,y/2))++chain;
+    const std::uint32_t wanted=(mip_levels==0u||mip_levels==0xffffffffu)?chain:std::min(mip_levels,chain);
+    char what[80];std::snprintf(what,sizeof what,"%X %ux%u (%u levels%s): ",hash,w,h,wanted,cube?", cube":"");
+    const auto file=texture_pack_find_astc(texture_pack_root(),hash,w,h);
+    if(file.empty())return std::string(what)+"no file";
+    std::string error;
+    if(!astc_ktx_read(file,wanted,a,error))return what+error;
+    if(a.width!=w||a.height!=h||a.faces!=(cube?6u:1u)||a.levels<wanted)return std::string(what)+"file differs from the request";
+    a.levels=wanted;return {};
+}
 bool texture_pack_decode(const std::filesystem::path& file,std::uint32_t width,std::uint32_t height,unsigned max_scale,
                          unsigned levels,TexturePackImage& out,std::string& note){
     out={};

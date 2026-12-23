@@ -29,6 +29,7 @@ class PcSound {
 public:
     using FileReader=std::function<bool(const std::string& name,std::vector<std::uint8_t>& bytes,std::string& error)>;
     static constexpr std::uint32_t Ids=0x241u,Slots=12u,Channels=17u,Layers=16u;
+    std::function<bool(const std::string&)> file_ready;   // port: false while a worker still reads the bank (optional)
     FileReader read_file;                 // "Sound/<name>" of the retail tree
     bool ready{};                         // 95B248 (the audio device is open)
     std::uint32_t language_95b210{};      // 427DB0: 4493C0

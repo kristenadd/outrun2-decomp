@@ -11,6 +11,7 @@
 // A handle is never 0; 0 is what the PC code stores when a create call fails.
 #include <array>
 #include <cstdint>
+#include <map>
 #include <vector>
 namespace outrun::platform {
 struct PcVertexElement { // D3DVERTEXELEMENT9
@@ -40,6 +41,7 @@ public:
     virtual void end()=0;                                                          // +0x2C
 };
 // ---- 2D sprite renderer: end ----
+struct AstcTexture;   // texture_pack.hpp
 class PcD3D9Device {
 public:
     virtual ~PcD3D9Device()=default;
@@ -117,6 +119,12 @@ public:
     // widescreen device keeps for the 2D layer (the goal ending's window beside
     // the staff roll). No effect on devices without that rectangle.
     virtual void set_scene_in_ui_rect(bool on){(void)on;}
+    // Port: ASTC pack textures a worker has read (texture_pack.hpp), by the address of the DDS they
+    // replace; create_texture_from_file takes them from here instead of the disk. null: none.
+    // Port: sends a texture, vertex or index buffer to the GPU now rather than in the frame that first
+    // draws it; answers the bytes sent (0: nothing to do, or the device has no such step).
+    virtual std::size_t warm(std::uint32_t handle){(void)handle;return 0;}
+    virtual void offer_astc(std::map<const std::uint8_t*,AstcTexture>* prepared){(void)prepared;}
     // ---- 2D sprite renderer (42D710 family, pc_sprite_2d.hpp): begin ----
     // DrawPrimitiveUP (83): `count` primitives read from `stride`-byte vertex
     // records at `data` (the PC's user-memory vertex array).

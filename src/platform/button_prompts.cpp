@@ -1,4 +1,5 @@
 #include "platform/button_prompts.hpp"
+#include "system/load_trace.hpp"
 #include "platform/texture_pack.hpp"
 #include "platform/pc_sprite_2d.hpp"
 #include <algorithm>
@@ -90,6 +91,7 @@ bool ButtonPrompts::apply(Slot& s,PcSpriteBank& b,PcD3D9Device& d,ButtonPromptSt
     const int want=int(style);
     if(s.tried==want||s.index>=b.textures.size())return false;
     s.tried=want;                                     // once per style change, found or not
+    const system::LoadScope timed("prompts");
     // Controller styles: their folder's art. Keyboard: the pack's own (HD) sheet
     // when texture packs are on (hd_textures), else the game's.
     const unsigned hd=texture_pack_max_scale();

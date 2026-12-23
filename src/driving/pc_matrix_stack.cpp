@@ -2,6 +2,7 @@
 #include "driving/pc_x87.hpp"
 #include "driving/pc_x87_f24.hpp"
 #include <array>
+#include <utility>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -217,10 +218,11 @@ void multiply_into(Bytes out,Bytes a,Bytes b){
     std::memcpy(fa,a.data(),64);std::memcpy(fb,b.data(),64);
 #if OR2_X87_FAST && !defined(OR2_F24_OFF)
     if(f24_dot_range(fa,16)&&f24_dot_range(fb,16)){   // binary32, no range checks needed (pc_x87_f24.hpp)
-        for(unsigned e=0;e<16;++e){
-            const auto& o=D3dxMultiplyOrder[e];
-            temp[e]=((fa[o[0][0]]*fb[o[0][1]]+fa[o[1][0]]*fb[o[1][1]])+fa[o[2][0]]*fb[o[2][1]])+fa[o[3][0]]*fb[o[3][1]];
-        }
+        // Unrolled at compile time: the operands and their order stay D3dxMultiplyOrder's.
+        [&]<std::size_t... E>(std::index_sequence<E...>){
+            ((temp[E]=((fa[D3dxMultiplyOrder[E][0][0]]*fb[D3dxMultiplyOrder[E][0][1]]+fa[D3dxMultiplyOrder[E][1][0]]*fb[D3dxMultiplyOrder[E][1][1]])
+                       +fa[D3dxMultiplyOrder[E][2][0]]*fb[D3dxMultiplyOrder[E][2][1]])+fa[D3dxMultiplyOrder[E][3][0]]*fb[D3dxMultiplyOrder[E][3][1]]),...);
+        }(std::make_index_sequence<16>{});
         std::memcpy(out.data(),temp.data(),64);return;
     }
     {   // binary32 path (pc_x87_f24.hpp)

@@ -20,7 +20,7 @@ android {
 
     defaultConfig {
         applicationId "org.outrun.android"
-        minSdk = 24
+        minSdk = 29   // Android 10 (the cabinet): real thread-local storage, not the emulated one
         // 25: an app targeting API 25 or lower runs in the untrusted_app_25 SELinux domain, which
         // the Arcade1Up cabinet lets read its wheel / pedal devices (/dev/umidokey3, /dev/umidokey).
         targetSdk = 25
@@ -28,7 +28,8 @@ android {
         versionName "0.2"
         externalNativeBuild {
             cmake {
-                arguments "-DANDROID_PLATFORM=android-24", "-DANDROID_STL=c++_static", "-DOR2_SDL2_SOURCE=${sdlSource}"
+                arguments "-DANDROID_PLATFORM=android-29", "-DANDROID_STL=c++_static", "-DOR2_SDL2_SOURCE=${sdlSource}", "-DOR2_PGO_RECORD=${project.hasProperty('pgoRecord') ? 'ON' : 'OFF'}",
+                    "-DOR2_PGO_STAMP=${rootProject.file('pgo/cabinet.profdata').lastModified()}"   // a new profile configures the build again
                 // The cabinet (MT8168) runs a 32-bit Android: armeabi-v7a. -Parm64 for 64-bit devices.
                 abiFilters project.hasProperty('arm64') ? 'arm64-v8a' : 'armeabi-v7a'
             }

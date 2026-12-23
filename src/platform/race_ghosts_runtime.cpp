@@ -72,7 +72,7 @@ template<class F> bool run_ghost(NativeRuntimeContext& c,F&& body,driving::PcMat
     auto& g=native_race_ghosts(c);
     if(g.fault)return false;
     if(g.save_directory.empty())g.save_directory=c.event_function36.frontend_save_directory;
-    PcRaceMemory m;g.map(m);ghost_map_car_tables(m);   // 4866C0 model records 650500 (46F350, 480220)
+    static thread_local PcRaceMemoryPool m_pool;const PcRaceMemoryLease m_lease(m_pool);PcRaceMemory& m=m_lease.memory();g.map(m);ghost_map_car_tables(m);   // 4866C0 model records 650500 (46F350, 480220)
     {auto& works=c.race.manager.car_works_7815a0;m.map(NativeGhostRuntime::CarBase,works.data(),4u*0x10f0u);}   // events 9..12
     std::uint32_t variant=c.game_mode.game_variant,download=0x54u;   // 672DF0: .data 0x54 unless a network download set it
     m.map(0x780258u,reinterpret_cast<std::uint8_t*>(&variant),4);m.map(0x672df0u,reinterpret_cast<std::uint8_t*>(&download),4);
@@ -237,7 +237,7 @@ bool native_ghost_load_4686c0(NativeRuntimeContext& c){
     return run_ghost(c,[](PcRaceContext& ctx){ghost_load_4686c0(ctx);});
 }
 std::int8_t native_ghost_car_465f40(NativeRuntimeContext& c,std::uint32_t i){
-    auto& g=native_race_ghosts(c);PcRaceMemory m;g.map(m);
+    auto& g=native_race_ghosts(c);static thread_local PcRaceMemoryPool m_pool;const PcRaceMemoryLease m_lease(m_pool);PcRaceMemory& m=m_lease.memory();g.map(m);
     return ghost_car_465f40(m,i);
 }
 bool native_ghost_open_440880(NativeRuntimeContext& c){
@@ -281,7 +281,7 @@ bool native_records_open_440870(NativeRuntimeContext& c){
         ++g.cars_opened;});
 }
 void native_ghost_queue_reset_4acfb0(NativeRuntimeContext& c){
-    auto& g=native_race_ghosts(c);PcRaceMemory m;g.map(m);ghost_car_queue_reset_4acfb0(m);
+    auto& g=native_race_ghosts(c);static thread_local PcRaceMemoryPool m_pool;const PcRaceMemoryLease m_lease(m_pool);PcRaceMemory& m=m_lease.memory();g.map(m);ghost_car_queue_reset_4acfb0(m);
 }
 bool native_ghost_car_invoke(NativeRuntimeContext& c,std::uint32_t callback,driving::PcMatrixStack& matrices){
     if(callback!=0x4ad000u&&callback!=0x4ace40u&&callback!=0x470560u&&callback!=0x4ad1f0u&&callback!=0x4ad080u)return false;
@@ -373,7 +373,7 @@ bool native_ghost_car_display(NativeRuntimeContext& c,PcSceneRenderer& r,std::ui
     const auto depth=matrices.depth;
     g.draw_list.clear();
     try{
-        PcRaceMemory m;g.map(m);ghost_map_car_tables(m);
+        static thread_local PcRaceMemoryPool m_pool;const PcRaceMemoryLease m_lease(m_pool);PcRaceMemory& m=m_lease.memory();g.map(m);ghost_map_car_tables(m);
         auto& works=c.race.manager.car_works_7815a0;m.map(NativeGhostRuntime::CarBase,works.data(),23u*0x10f0u);
         std::uint32_t variant=c.game_mode.game_variant,mode=c.mode_state.current,player_ptr=0x7804b0u,net=c.start_mode.manager_state_7f94c0;
         m.map(0x780258u,reinterpret_cast<std::uint8_t*>(&variant),4);m.map(0x78026cu,reinterpret_cast<std::uint8_t*>(&mode),4);

@@ -1,4 +1,6 @@
 #pragma once
+#include <memory>
+#include <cstring>
 // PC race course AREA manager (event 390, function 0):
 //   init 44CB00, control 44F7C0 (= 44E590 area loader state machine,
 //   44CF00 stage loader state machine, tail 44F190 event-object/ending
@@ -34,7 +36,7 @@ struct PcRaceUnmapped : std::out_of_range {
 // Byte regions addressed by 32-bit PC addresses. Regions are not owned.
 class PcRaceMemory {
 public:
-    struct Region { std::uint32_t base; std::uint8_t* data; std::size_t size; bool writable; };
+    struct Region { std::uint32_t base; std::uint8_t* data; std::size_t size; bool writable; std::uint8_t pad[3]{}; };
     void map(std::uint32_t base,std::uint8_t* data,std::size_t size){regions_.push_back({base,data,size,true});added();}
     void map_const(std::uint32_t base,const std::uint8_t* data,std::size_t size){regions_.push_back({base,const_cast<std::uint8_t*>(data),size,false});added();}
     void clear(){regions_.clear();dirty_=true;}
@@ -43,24 +45,43 @@ public:
         if(mark>=regions_.size())return;
         regions_.resize(mark);if(mark<built_)dirty_=true;
     }
-    bool mapped(std::uint32_t a,std::size_t n) const {return find(a,n)!=nullptr;}
-    std::uint8_t* at(std::uint32_t a,std::size_t n,bool write=false) const;
+    bool mapped(std::uint32_t a,std::size_t n) const {
+        if(!dirty_||!n)return find(a,n)!=nullptr;
+        // While a list is being mapped (owners ask in between): the answer the table would give,
+        // without building one for each half-made list. The newest region touching the access
+        // decides: mapped when it holds it whole.
+        const std::uint64_t lo=a,hi=lo+n;
+        for(std::size_t i=regions_.size();i-->0;){const auto& r=regions_[i];
+            if(r.size&&hi>r.base&&lo<std::uint64_t(r.base)+r.size)return lo>=r.base&&hi<=std::uint64_t(r.base)+r.size;}
+        return false;
+    }
+    std::uint8_t* at(std::uint32_t a,std::size_t n,bool write=false) const {
+        // The piece last used for this 1 KB page, when it is of the current table; else at_slow.
+        const std::uint64_t lo=a,hi=lo+n;
+        if(!dirty_&&n){
+            const auto& f=fast_[(a>>10)&63u];
+            if(f.build==build_id_&&lo>=f.lo&&hi<=f.hi&&(regions_.size()==built_||hi<=overlay_lo_||lo>=overlay_hi_)&&(!write||f.writable))
+                return f.data+(a-f.base);
+        }
+        return at_slow(a,n,write);
+    }
     std::uint8_t u8(std::uint32_t a) const {return *at(a,1);}
     std::int8_t i8(std::uint32_t a) const {return std::int8_t(u8(a));}
-    std::uint16_t u16(std::uint32_t a) const;
+    std::uint16_t u16(std::uint32_t a) const {std::uint16_t v;std::memcpy(&v,at(a,2),2);return v;}
     std::int16_t i16(std::uint32_t a) const {return std::int16_t(u16(a));}
-    std::uint32_t u32(std::uint32_t a) const;
+    std::uint32_t u32(std::uint32_t a) const {std::uint32_t v;std::memcpy(&v,at(a,4),4);return v;}
     std::int32_t i32(std::uint32_t a) const {return std::int32_t(u32(a));}
-    float f32(std::uint32_t a) const;
+    float f32(std::uint32_t a) const {float v;std::memcpy(&v,at(a,4),4);return v;}
     void put8(std::uint32_t a,std::uint8_t v) const {*at(a,1,true)=v;}
-    void put16(std::uint32_t a,std::uint16_t v) const;
-    void put32(std::uint32_t a,std::uint32_t v) const;
-    void putf(std::uint32_t a,float v) const;
+    void put16(std::uint32_t a,std::uint16_t v) const {std::memcpy(at(a,2,true),&v,2);}
+    void put32(std::uint32_t a,std::uint32_t v) const {std::memcpy(at(a,4,true),&v,4);}
+    void putf(std::uint32_t a,float v) const {std::memcpy(at(a,4,true),&v,4);}
     // Bounded writable view (matrix leaves).
     driving::Bytes bytes(std::uint32_t a,std::size_t n) const {return driving::Bytes(at(a,n,true),n);}
     const std::vector<Region>& regions() const {return regions_;}
 private:
     const Region* find(std::uint32_t a,std::size_t n) const;
+    std::uint8_t* at_slow(std::uint32_t a,std::size_t n,bool write) const;
     std::vector<Region> regions_;
 public:
     // Lookup table: the address space cut at every region edge, each piece
@@ -82,6 +103,10 @@ private:
     // Address span of the overlays mapped since the last build (an access
     // outside it skips their scan; kept as a superset after release()).
     mutable std::uint64_t overlay_lo_{~0ull},overlay_hi_{};
+    // at()'s pieces by 1 KB page (low bits), each good for the table build_id_ names: build() takes a
+    // new id unless the mapped list came out the same as the current table's.
+    struct Fast { std::uint64_t lo{1},hi{0};std::uint8_t* data{};std::uint32_t base{},build{};bool writable{}; };
+    mutable std::array<Fast,64> fast_{};mutable std::uint32_t build_id_{1};
     mutable std::size_t last2_{};          // the piece hit before last_
     void added(){
         if(dirty_)return;
@@ -94,9 +119,26 @@ private:
     // owners that clear and map the same list for every call (the traffic /
     // course object runs, ~160 regions) reuse the table instead of rebuilding
     // it (an O(regions^2) build per call cost ~0.2 ms each on the console).
-    struct Built { std::vector<Region> regions; std::vector<Piece> pieces; };
-    mutable std::array<Built,4> cache_{};
+    // hints: the piece last found for each 1 KB page (by its low bits), tried before the binary
+    // search; only a guess, the piece's own range is always checked.
+    struct Built { std::vector<Region> regions; std::vector<Piece> pieces; std::array<std::uint16_t,1024> hints{}; };
+    mutable std::array<Built,8> cache_{};
     mutable std::size_t cache_next_{};
+};
+// A map for the length of a call that is kept for the next one, so that mapping the same regions
+// again reuses their table (a new PcRaceMemory builds it each time). One pool per call site:
+//   static thread_local PcRaceMemoryPool pool;const PcRaceMemoryLease lease(pool);auto& m=lease.memory();
+struct PcRaceMemoryPool { std::vector<std::unique_ptr<PcRaceMemory>> free; };
+class PcRaceMemoryLease {
+    PcRaceMemoryPool& pool_;std::unique_ptr<PcRaceMemory> memory_;   // a nested call at the site takes another
+public:
+    explicit PcRaceMemoryLease(PcRaceMemoryPool& p):pool_(p){
+        if(p.free.empty())memory_=std::make_unique<PcRaceMemory>();
+        else{memory_=std::move(p.free.back());p.free.pop_back();memory_->clear();}
+    }
+    ~PcRaceMemoryLease(){pool_.free.push_back(std::move(memory_));}
+    PcRaceMemoryLease(const PcRaceMemoryLease&)=delete;PcRaceMemoryLease& operator=(const PcRaceMemoryLease&)=delete;
+    PcRaceMemory& memory()const{return *memory_;}
 };
 // One call of a PC function outside the ported module (or a render leaf).
 struct PcRaceCall {

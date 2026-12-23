@@ -67,6 +67,9 @@ public:
     explicit Ps5Presenter(outrun::ps5_runtime::Ps5Renderer& r,rt::GameHost& host,outrun::platform::NativeRuntimeContext& context):r_(r),host_(host),context_(context){}
     bool set_start_loading_scene(std::uint32_t scene)override{return outrun::ps5_runtime::ps5_renderer_set_start_loading_scene(r_,scene);}
     bool set_start_loading_visible(bool v)override{return outrun::ps5_runtime::ps5_renderer_set_start_loading_visible(r_,v);}
+#ifdef OR2_ANDROID
+    bool background_loads()const override{return true;}
+#endif
     bool loading_busy()const override{return outrun::ps5_runtime::ps5_renderer_loading_busy(r_);}
     bool set_loading_screen(bool v)override{outrun::ps5_runtime::ps5_renderer_set_loading_screen(r_,v);return true;}
     bool set_frontend_visible(bool v)override{return outrun::ps5_runtime::ps5_renderer_set_frontend_visible(r_,v);}
@@ -429,13 +432,12 @@ int main(int argc,char** argv){
 #endif
 #ifdef OR2_ANDROID
     // FRAME RATE 30 (default) or 60. 30: two game ticks per frame, one per panel refresh since the
-    // last frame (frame_rate.hpp), shown every second refresh (swap interval 2), so the game keeps
+    // last frame (frame_rate.hpp), each shown for two refreshes (pace_frame, frame_show_time), so the game keeps
     // its speed. The cabinet's panel runs at 63.65 Hz, which SDL reports rounded.
     {SDL_DisplayMode mode{};
      if(SDL_GetCurrentDisplayMode(0,&mode)==0&&mode.refresh_rate>0)
         outrun::enhancements::set_panel_hz(mode.refresh_rate==63||mode.refresh_rate==64?63.65f:float(mode.refresh_rate));}
     video.set_effects(apply_effects,[]{return false;});   // the effect rows (no HD texture packs here)
-    outrun::enhancements::set_frame_pacing_hook([](unsigned refreshes){outrun::ps5_runtime::or2gl::set_swap_interval(int(refreshes));});
     video.set_frame_rates({30,60});
     std::fprintf(stderr,"[frame-rate] %u fps, %u ticks per frame in races, panel %.2f Hz\n",unsigned(video.current().frame_rate),
         unsigned(outrun::enhancements::frame_ticks()),double(outrun::enhancements::panel_hz()));

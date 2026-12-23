@@ -83,6 +83,7 @@ public:
     // and file textures with a pack file are created from it (no RGBA, no CPU copy
     // once uploaded). Hits / misses for OR2_TRACE.
     virtual bool supports_astc()const{return false;}
+    void offer_astc(std::map<const std::uint8_t*,AstcTexture>* prepared)override{offered_astc_=prepared;}
     std::uint32_t astc_hits{},astc_misses{};
     std::uint32_t draw_indexed_primitive(std::uint32_t,std::int32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t)override;
     std::uint32_t get_declaration(std::uint32_t,PcVertexElement*)override;
@@ -188,6 +189,7 @@ protected:
         std::vector<std::vector<std::vector<std::uint8_t>>> astc;std::uint32_t astc_block{};
         std::vector<float> depth;std::vector<std::uint8_t> stencil;   // depth-stencil surface contents
     };
+    std::map<const std::uint8_t*,AstcTexture>* offered_astc_{};
     struct Query { bool active{}; std::uint32_t count{},result{}; };
     std::vector<Query> queries_;std::uint32_t active_queries_{};
     std::map<std::uint64_t,std::uint32_t> surfaces_;   // (texture, face, level) -> its surface (one object, as D3D)

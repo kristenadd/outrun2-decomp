@@ -123,8 +123,7 @@ GlD3D9Device::~GlD3D9Device(){
 #endif
     for(auto& [_,t]:textures_gl_)glDeleteTextures(1,&t.id);for(auto& [_,d]:depth_gl_)glDeleteRenderbuffers(1,&d);
     for(auto p:programs_)glDeleteProgram(p);glDeleteVertexArrays(1,&native_vao_);
-    for(auto& [_,b]:buffers_gl_)if(b.id)glDeleteBuffers(1,&b.id);for(const auto& [_,p]:native_programs_)glDeleteProgram(p);glDeleteBuffers(1,&vbo_);if(ibo_)glDeleteBuffers(1,&ibo_);glDeleteVertexArrays(1,&vao_);glDeleteQueries(1,&query_);
-    for(const auto& [_,p]:shader_programs_)glDeleteProgram(p);
+    for(auto& [_,b]:buffers_gl_)if(b.id)glDeleteBuffers(1,&b.id);for(const auto& [_,p]:program_pool_)glDeleteProgram(p);glDeleteBuffers(1,&vbo_);if(ibo_)glDeleteBuffers(1,&ibo_);glDeleteVertexArrays(1,&vao_);glDeleteQueries(1,&query_);
     glDeleteFramebuffers(1,&framebuffer_);glDeleteTextures(1,&back_texture_);glDeleteRenderbuffers(1,&back_depth_);
     glDeleteTextures(1,&dummy2d_);glDeleteTextures(1,&dummycube_);
     glDeleteSamplers(6,samplers_);
@@ -241,7 +240,27 @@ unsigned GlD3D9Device::texture(std::uint32_t handle){
         glTexImage2D(o->texture.cube?GL_TEXTURE_CUBE_MAP_POSITIVE_X+face:GL_TEXTURE_2D,int(level),GL_RGBA8,int(size.width),int(size.height),0,GL_RGBA,GL_UNSIGNED_BYTE,rgba.empty()?nullptr:rgba.data());
     }
     glTexParameteri(t.target,GL_TEXTURE_MAX_LEVEL,int(o->texture.levels)-1);glTexParameteri(t.target,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(t.target,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    if(o->gpu_only)std::vector<std::vector<std::vector<std::uint8_t>>>().swap(o->rgba);   // a replacement: never read back
     textures_gl_[handle]=t;gl_require("D3D9 texture upload");return t.id;
+}
+std::size_t GlD3D9Device::warm(std::uint32_t handle){
+#ifdef OR2_GLES
+    auto* o=object(handle);if(!o)return 0;
+    std::size_t bytes=0;
+    if(o->kind==KTexture){
+        if(textures_gl_.count(handle))return 0;
+        for(const auto& f:o->astc)for(const auto& l:f)bytes+=l.size();
+        for(const auto& f:o->rgba)for(const auto& l:f)bytes+=l.size();
+        if(bytes)texture(handle);
+    }else if(!o->bytes.empty()){
+        const auto it=buffers_gl_.find(handle);
+        if(it!=buffers_gl_.end()&&!it->second.dirty&&it->second.size==o->bytes.size())return 0;
+        gl_buffer(handle,GL_ARRAY_BUFFER);bytes=o->bytes.size();   // (an index buffer too: no vertex array touched)
+    }
+    return bytes;
+#else
+    (void)handle;return 0;
+#endif
 }
 unsigned GlD3D9Device::depth(std::uint32_t handle){
     if(handle==DepthBuffer)return back_depth_;if(!handle)return 0;
@@ -294,14 +313,16 @@ void GlD3D9Device::bind_target(){
 void GlD3D9Device::set_render_target(std::uint32_t index,std::uint32_t handle){PcSoftD3D9Device::set_render_target(index,handle);/* attachments bound once both surfaces agree */}
 void GlD3D9Device::set_depth_stencil_surface(std::uint32_t handle){PcSoftD3D9Device::set_depth_stencil_surface(handle);}
 void GlD3D9Device::release(std::uint32_t handle){
+    const auto* was=object(handle);const bool shader=was&&(was->kind==3||was->kind==4);
     PcSoftD3D9Device::release(handle);if(object(handle))return;
+    index_ranges_.erase(handle);
     if(auto it=textures_gl_.find(handle);it!=textures_gl_.end()){glDeleteTextures(1,&it->second.id);textures_gl_.erase(it);}
     if(auto it=depth_gl_.find(handle);it!=depth_gl_.end()){glDeleteRenderbuffers(1,&it->second);depth_gl_.erase(it);}
-    if(auto it=shader_programs_.find(handle);it!=shader_programs_.end()){glDeleteProgram(it->second);shader_programs_.erase(it);}
+    if(auto it=shader_programs_.find(handle);it!=shader_programs_.end())shader_programs_.erase(it);
     if(auto it=buffers_gl_.find(handle);it!=buffers_gl_.end()){if(it->second.id)glDeleteBuffers(1,&it->second.id);buffers_gl_.erase(it);}
     ps_sources_.erase(handle);
-    for(auto it=native_programs_.begin();it!=native_programs_.end();)
-        if(std::uint32_t(it->first>>32)==handle||std::uint32_t(it->first)==handle){glDeleteProgram(it->second);it=native_programs_.erase(it);}else ++it;
+    if(shader)for(auto it=native_programs_.begin();it!=native_programs_.end();)
+        if(std::uint32_t(it->first>>32)==handle||std::uint32_t(it->first)==handle)it=native_programs_.erase(it);else ++it;
 }
 void GlD3D9Device::unlock_rect(std::uint32_t handle){
     auto* s=object(handle);const auto parent=s?s->parent:0;PcSoftD3D9Device::unlock_rect(handle);
@@ -403,6 +424,7 @@ void GlD3D9Device::uniform(unsigned binding,const void* data,std::size_t bytes){
 void GlD3D9Device::ring_begin_frame(){
     or2gl::uniform_frame_begin();
     for(auto& l:last_uniform_)l.clear();   // a new ring region: bind afresh
+    vs_uploaded_=false;
 }
 void GlD3D9Device::ring_end_frame(){or2gl::uniform_frame_end();}
 void GlD3D9Device::apply_state(){
@@ -456,9 +478,15 @@ void GlD3D9Device::apply_state(){
     else cap(5,GL_POLYGON_OFFSET_FILL,false);
 }
 void GlD3D9Device::bind_textures(){
-    for(unsigned s=0;s<6;++s){auto* o=object(textures[s]);const auto id=texture(textures[s]);const bool cube=o&&o->kind==KTexture&&o->texture.cube;
+    for(unsigned s=0;s<6;++s){
+        // As the last draw left this stage: the same texture and sampler words, still bound.
+        auto& last=bound_stage_[s];
+        if(last.gl2d&&last.handle==textures[s]&&cache_.texture[s]==last.gl2d&&cache_.texture[6+s]==last.cube&&cache_.sampler[s]==samplers_[s]&&cache_.sampler[6+s]==samplers_[s]
+           &&(!textures[s]||(cache_.sampler_known&(1u<<s)))&&std::memcmp(last.words.data(),sampler[s].data(),sizeof last.words)==0){state_calls_skipped+=5;continue;}
+        auto* o=object(textures[s]);const auto id=texture(textures[s]);const bool cube=o&&o->kind==KTexture&&o->texture.cube;
         cached_texture(s,GL_TEXTURE_2D,id&&!cube?id:dummy2d_);
         cached_texture(6+s,GL_TEXTURE_CUBE_MAP,id&&cube?id:dummycube_);
+        last.handle=textures[s];last.gl2d=cache_.texture[s];last.cube=cache_.texture[6+s];std::memcpy(last.words.data(),sampler[s].data(),sizeof last.words);
         for(unsigned unit:{s,6+s})if(cache_.sampler[unit]!=samplers_[s]){glBindSampler(unit,samplers_[s]);cache_.sampler[unit]=samplers_[s];}else ++state_calls_skipped;
         if(!id)continue;
         const auto& p=sampler[s];const bool linear=p[SAMP_MINFILTER]!=1;const auto mip=p[SAMP_MIPFILTER];
@@ -516,7 +544,7 @@ void GlD3D9Device::flush(){
     unsigned executable=programs_[0];
     if(kind){
         auto found=shader_programs_.find(pixel_shader);
-        if(found==shader_programs_.end()){found=shader_programs_.emplace(pixel_shader,gl_program(vertex(false),pixel_source(kind))).first;
+        if(found==shader_programs_.end()){found=shader_programs_.emplace(pixel_shader,pooled_program(vertex(false),pixel_source(kind))).first;
             note_program(std::string("c|")+(kind==1?"p11:":"p14:")+blob_list(ps->program.blobs));}
         executable=found->second;
     }
@@ -586,6 +614,7 @@ std::string native_vertex(const std::vector<std::uint32_t>& blobs,bool ffp){
 std::uint8_t* GlD3D9Device::lock(std::uint32_t h,std::uint32_t offset,std::uint32_t size,std::uint32_t flags){
     auto* p=PcSoftD3D9Device::lock(h,offset,size,flags);
     if(p)if(auto it=buffers_gl_.find(h);it!=buffers_gl_.end())it->second.dirty=true;   // uploaded again at its next draw
+    if(p)index_ranges_.erase(h);
     return p;
 }
 unsigned GlD3D9Device::gl_buffer(std::uint32_t handle,unsigned target){
@@ -595,11 +624,17 @@ unsigned GlD3D9Device::gl_buffer(std::uint32_t handle,unsigned target){
     if(b.dirty||b.size!=o->bytes.size()){glBufferData(target,GLsizeiptr(o->bytes.size()),o->bytes.data(),GL_STATIC_DRAW);b.size=o->bytes.size();b.dirty=false;}
     return b.id;
 }
+unsigned GlD3D9Device::pooled_program(const std::string& v,const std::string& f){
+    const auto fnv=[](const std::string& s){std::uint64_t h=1469598103934665603ull;for(const unsigned char c:s)h=(h^c)*1099511628211ull;return h^(std::uint64_t(s.size())<<40);};
+    auto& program=program_pool_[{fnv(v),fnv(f)}];
+    if(!program)program=gl_program(v,f);
+    return program;
+}
 unsigned GlD3D9Device::native_program(unsigned kind){
     const std::uint64_t key=(std::uint64_t(vertex_shader)<<32)|(kind?pixel_shader:0u);
     if(auto it=native_programs_.find(key);it!=native_programs_.end())return it->second;
     auto* vs=object(vertex_shader);
-    const auto program=gl_program(native_vertex(vs->program.blobs,kind==0),kind?pixel_source(kind):std::string(gl_shaders::ffp));
+    const auto program=pooled_program(native_vertex(vs->program.blobs,kind==0),kind?pixel_source(kind):std::string(gl_shaders::ffp));
     note_program("n:"+blob_list(vs->program.blobs)+"|"+(kind?std::string(kind==1?"p11:":"p14:")+blob_list(object(pixel_shader)->program.blobs):std::string("ffp")));
     return native_programs_.emplace(key,program).first->second;
 }
@@ -614,7 +649,13 @@ bool GlD3D9Device::native_supported(std::uint32_t type,std::int32_t base,std::ui
     const auto& u=uber_vs();for(auto b:vs->program.blobs)if(b>=u.blobs.size())return false;
     for(const auto& e:decl->elements)if(e.stream!=platform::PcDeclEndStream&&e.type>5)return false;
     unsigned low=65535,high=0;
-    for(std::size_t k=start;k<std::size_t(start)+total;++k){std::uint16_t v;std::memcpy(&v,ib->bytes.data()+k*2,2);low=std::min(low,unsigned(v));high=std::max(high,unsigned(v));}
+    auto& ranges=index_ranges_[indices];   // forgotten when the buffer is locked or released
+    const auto known=std::find_if(ranges.begin(),ranges.end(),[&](const IndexRange& q){return q.start==start&&q.total==total;});
+    if(known!=ranges.end()){low=known->low;high=known->high;}
+    else{
+        for(std::size_t k=start;k<std::size_t(start)+total;++k){std::uint16_t v;std::memcpy(&v,ib->bytes.data()+k*2,2);low=std::min(low,unsigned(v));high=std::max(high,unsigned(v));}
+        if(ranges.size()<64)ranges.push_back({start,std::uint32_t(total),low,high});
+    }
     if(std::int64_t(base)+low<0)return false;
     for(const auto& e:decl->elements){
         if(e.stream==platform::PcDeclEndStream)break;
@@ -633,8 +674,15 @@ void GlD3D9Device::native_draw(std::uint32_t type,std::int32_t base,std::uint32_
     auto* vs=object(vertex_shader);auto* decl=object(declaration);
     // Vertex stage: the constants (and the unused program row of the uber block), the D3D9
     // half-pixel fix-up (x + 1/w, y - 1/h), and which input registers hold D3DCOLOR bytes.
-    std::array<float,260*4> constants;std::memcpy(constants.data(),vs_constants.data(),256*4*sizeof(float));
-    std::fill(constants.begin()+256*4,constants.end(),-1.f);uniform(3,constants.data(),sizeof constants);
+    // Written straight into the stream, and only after a change (vs_dirty_lo/hi: the registers set
+    // since the last upload) or in a new frame's ring region.
+    if(!vs_uploaded_||vs_dirty_lo<vs_dirty_hi){
+        constexpr std::size_t used=256*4*sizeof(float),size=260*4*sizeof(float);
+        const auto fill=[&](std::uint8_t* to){std::memcpy(to,vs_constants.data(),used);const float none=-1.f;for(std::size_t k=used;k<size;k+=4)std::memcpy(to+k,&none,4);};
+        if(auto* to=or2gl::uniform_block_reserve(3,size))fill(to);
+        else{std::array<std::uint8_t,size> block;fill(block.data());or2gl::uniform_block(3,block.data(),size);}
+        vs_uploaded_=true;vs_dirty_lo=~0u;vs_dirty_hi=0u;++uniform_uploads;
+    }else ++uniform_reuses;
     cached_vao(native_vao_);
     gl_buffer(indices,GL_ELEMENT_ARRAY_BUFFER);
     struct {float clip[4];std::int32_t bgra[4];} fix{{1.f/soft_viewport_.w,1.f/soft_viewport_.h,0,0},{0,0,0,0}};
@@ -692,6 +740,7 @@ bool GlD3D9Device::precompile_step(double budget_ms){
     auto elapsed=[&]{return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();};
     while(precompile_at_<precompile_queue_.size()&&elapsed()<budget_ms){
         const auto& line=precompile_queue_[precompile_at_++];
+        if(pooled_lines_.count(line))continue;   // ready since an earlier loading screen
         try{
             const auto bar=line.find('|');if(bar==std::string::npos)continue;
             const std::string v=line.substr(0,bar),f=line.substr(bar+1);
@@ -705,8 +754,8 @@ bool GlD3D9Device::precompile_step(double budget_ms){
             else if(f.rfind("p11:",0)==0)fragment_source=pixel_source_for(1,parse_blobs(f.substr(4)));
             else if(f.rfind("p14:",0)==0)fragment_source=pixel_source_for(2,parse_blobs(f.substr(4)));
             else continue;
-            if(gl_program_cached(vertex_source,fragment_source))continue;
-            const auto program=gl_program(vertex_source,fragment_source);glDeleteProgram(program);++precompile_compiled_;
+            if(!gl_program_cached(vertex_source,fragment_source))++precompile_compiled_;
+            pooled_program(vertex_source,fragment_source);pooled_lines_.insert(line);
         }catch(const std::exception& e){++precompile_failed_;std::fprintf(stderr,"[gl] precompile %s: %s\n",line.c_str(),e.what());}
     }
     precompile_ms_+=elapsed();

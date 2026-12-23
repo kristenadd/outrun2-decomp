@@ -1,5 +1,6 @@
 #include "gl_display.hpp"
 #include "platform/pc_dds.hpp"
+#include "enhancements/frame_rate.hpp"
 #include "gl_stream.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -160,7 +161,7 @@ bool GlDisplay::present(std::string& error){
 #ifdef OR2_ANDROID
         gl_require("frame presentation");
 #ifdef OR2_GL_THREADED
-        or2gl::swap_window(window_);or2gl::submit();   // the render thread presents it while the next frame is built
+        or2gl::swap_window(window_,enhancements::frame_show_time());or2gl::submit();   // the render thread presents it while the next frame is built
 #else
         SDL_GL_SwapWindow(window_);
 #endif

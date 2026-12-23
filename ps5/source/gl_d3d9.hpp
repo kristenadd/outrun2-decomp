@@ -1,4 +1,6 @@
 #pragma once
+#include <unordered_map>
+#include <vector>
 #include "gl_api.hpp"
 #include "platform/pc_soft_d3d9.hpp"
 #include <array>
@@ -28,9 +30,10 @@ public:
     void begin_frame();void end_frame();
     // ASTC pack textures (texture_pack.hpp) when the GPU reads ASTC LDR (GLES 3.2 / KHR_texture_compression_astc_ldr).
     bool supports_astc()const override;
+    std::size_t warm(std::uint32_t handle)override;
     // Precompile list (port): every program built is recorded as a line in `own` (its blobs, not
     // the driver's binary, so a list can ship with the app); precompile_begin() / _step() compile the programs of
-    // `shipped` and `own` the program cache does not hold yet (gl_api.hpp), e.g. behind START's
+    // `shipped` and `own` (or loads them from the program cache, gl_api.hpp), e.g. behind START's
     // loading picture, so a race loads them instead of compiling mid-drive. precompile_begin()
     // queues them; each precompile_step() compiles for about `budget_ms` (one program at least)
     // and answers true once the queue is empty, so the picture keeps being presented meanwhile.
@@ -84,6 +87,13 @@ private:
     // regions fenced against the GPU, bound by offset; a block equal to the last one at its
     // binding is not uploaded again. Without the extension: glBufferData per block.
     std::vector<std::uint8_t> last_uniform_[5];
+    // Programs by their sources, kept for the device's life and shared by every shader pair that
+    // makes the same one (loading one, even from the disk cache, is a 2-3 ms wait).
+    unsigned pooled_program(const std::string& vertex,const std::string& fragment);
+    std::map<std::pair<std::uint64_t,std::uint64_t>,unsigned> program_pool_;std::set<std::string> pooled_lines_;
+    bool vs_uploaded_{};   // binding 3 holds vs_constants as of the last upload (this frame's ring region)
+    struct IndexRange {std::uint32_t start,total,low,high;};
+    std::unordered_map<std::uint32_t,std::vector<IndexRange>> index_ranges_;   // per index buffer: a draw's lowest / highest index
     // GL state cache: a draw sends only what differs from the last. Anything else touching GL
     // (the display between frames, FXAA / MSAA passes, texture uploads) clears it (invalidate_cache).
     struct GlCache {
@@ -99,6 +109,8 @@ private:
         std::array<Attrib,16> attrib{};std::uint32_t attrib_enabled{},attrib_known{},attrib_constant{};
     };
     GlCache cache_;
+    // What bind_textures last left on each stage: the D3D texture and sampler words, and the GL names.
+    struct BoundStage {std::uint32_t handle{};unsigned gl2d{},cube{};std::array<std::uint32_t,14> words{};};std::array<BoundStage,6> bound_stage_{};
     void invalidate_cache(){cache_=GlCache{};}
     void cached_use_program(unsigned);void cached_vao(unsigned);void cached_buffer(unsigned target,unsigned id);
     void cached_texture(unsigned unit,unsigned target,unsigned id);void cached_active_unit(unsigned unit);

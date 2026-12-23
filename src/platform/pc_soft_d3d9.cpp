@@ -4,6 +4,7 @@
 #include "platform/texture_pack.hpp"
 #include <algorithm>
 #include <cmath>
+#include "system/load_trace.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -197,20 +198,14 @@ std::uint32_t PcSoftD3D9Device::create_astc_texture(const PcTextureFileRequest& 
     if(!texture_pack_astc_enabled()||!q.data||q.size<0x80u||std::memcmp(q.data,"DDS ",4)!=0)return 0;
     const auto root=texture_pack_root();
     if(root.empty()||!texture_pack_astc_count(root))return 0;
-    std::uint32_t h,w;std::memcpy(&h,q.data+12,4);std::memcpy(&w,q.data+16,4);
-    if(!w||!h)return 0;
-    const auto hash=button_prompts_xxh32(q.data,q.size);
-    // The levels pc_d3dx_texture_from_file builds for this request.
-    std::uint32_t chain=1;for(std::uint32_t a=w,b=h;a>1||b>1;a=std::max(1u,a/2),b=std::max(1u,b/2))++chain;
-    const std::uint32_t wanted=(q.mip_levels==0u||q.mip_levels==0xffffffffu)?chain:std::min(q.mip_levels,chain);
-    static const bool trace=std::getenv("OR2_TRACE")!=nullptr;
-    const auto miss=[&](const char* why){
-        ++astc_misses;if(trace&&astc_misses<=40)std::fprintf(stderr,"[tex] astc miss %X %ux%u (%u levels%s): %s\n",hash,w,h,wanted,q.cube?", cube":"",why);return 0u;};
-    const auto file=texture_pack_find_astc(root,hash,w,h);
-    if(file.empty())return miss("no file");
-    AstcTexture a;std::string error;
-    if(!astc_ktx_read(file,wanted,a,error))return miss(error.c_str());
-    if(a.width!=w||a.height!=h||a.faces!=(q.cube?6u:1u)||a.levels<wanted)return miss("file differs from the request");
+    AstcTexture a;bool have=false;
+    if(offered_astc_)if(const auto it=offered_astc_->find(q.data);it!=offered_astc_->end()){a=std::move(it->second);offered_astc_->erase(it);have=true;}
+    if(!have){
+        const auto why=texture_pack_astc_for_dds(q.data,q.size,q.mip_levels,q.cube,a);
+        static const bool trace=std::getenv("OR2_TRACE")!=nullptr;
+        if(!why.empty()){++astc_misses;if(trace&&astc_misses<=40)std::fprintf(stderr,"[tex] astc miss %s\n",why.c_str());return 0;}
+    }
+    const auto w=a.width,h=a.height,wanted=a.levels;
     Object o;o.kind=KTexture;
     o.texture.format=PcDdsTexture::Format::rgba8;o.texture.cube=q.cube;o.texture.width=w;o.texture.height=h;o.texture.levels=wanted;
     o.texture.faces.resize(a.faces);
@@ -220,6 +215,7 @@ std::uint32_t PcSoftD3D9Device::create_astc_texture(const PcTextureFileRequest& 
     objects_.push_back(std::move(o));return std::uint32_t(objects_.size());
 }
 std::uint32_t PcSoftD3D9Device::create_texture_from_file(const PcTextureFileRequest& q){
+    const system::LoadScope timed("texture");
     if(supports_astc())if(const auto h=create_astc_texture(q))return h;
     Object o;o.kind=KTexture;std::string error;
     if(!pc_d3dx_texture_from_file(q,o.texture,error)){errors.push_back(error);return 0;}
@@ -656,12 +652,12 @@ void PcSoftD3D9Device::draw_primitive_up(std::uint32_t type,std::uint32_t count,
     // Vertex shader with FVF inputs: POSITION 0, NORMAL 3, COLOR 10 (0/1), TEXCOORD 5 (set).
     auto* vs=rhw?nullptr:object(vertex_shader);
     if(vs&&vs->kind!=KVs)vs=nullptr;
-    std::array<V4,256> vc;
-    if(vs)for(unsigned k=0;k<256;++k)vc[k]={vs_constants[k][0],vs_constants[k][1],vs_constants[k][2],vs_constants[k][3]};
+    if(vs)prepare_vertex_constants();   // only then: 4 KB
+    struct ConstantsDone {bool& ready;~ConstantsDone(){ready=false;}} constants_done{vs_constants_ready_};
     const std::size_t normal_at=(fvf&0x010u)?12u:none;
     for(std::size_t i=0;vs&&i<total;++i){
         const auto* p=bytes+i*stride;Vertex& v=up_vertices_[i];v=Vertex{};
-        pc_shader::VsState s;s.C=vc.data();for(auto& r:s.V)r={0,0,0,1};
+        pc_shader::VsState s;s.C=vs_constants_copy_.data();for(auto& r:s.V)r={0,0,0,1};
         auto input=[&](std::uint8_t usage,std::uint8_t index,const V4& value){
             for(const auto& in:vs->program.inputs)if(in.usage==usage&&in.usage_index==index)s.V[in.reg]=value;};
         input(0,0,{rdf(p),rdf(p+4),rdf(p+8),1.f});

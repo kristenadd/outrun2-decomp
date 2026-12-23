@@ -35,12 +35,31 @@ target_include_directories(or2_vorbis PUBLIC "${OR2_OGG_SOURCE}/include" "${OR2_
     PRIVATE "${OR2_VORBIS_SOURCE}/lib")
 target_compile_options(or2_vorbis PRIVATE -O2 -w)
 
+# Tuned for the cabinet's Cortex-A53 on 32-bit builds: ARM (not Thumb) code and its divide / NEONv4
+# instructions. Floating point stays strict (no contraction, no fast math): same results.
+set(OR2_TUNE -O3 -fvisibility=hidden -fvisibility-inlines-hidden)
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+    list(APPEND OR2_TUNE -marm -mcpu=cortex-a53)
+endif()
+# Profile-guided optimisation: android/pgo/cabinet.profdata, recorded in races on the cabinet
+# (android/tools/record-pgo.sh), tells the compiler which code is hot. Speed only, same results.
+# File-local functions are named by their file name alone, not this checkout's path.
+set(OR2_PGO_NAMES "SHELL:-mllvm -static-func-full-module-prefix=false")
+option(OR2_PGO_RECORD "Instrumented build that records the profile" OFF)
+set(OR2_PGO_DATA "${CMAKE_CURRENT_SOURCE_DIR}/pgo/cabinet.profdata")
+if(OR2_PGO_RECORD)
+    set(OR2_PGO_FLAGS -fprofile-generate ${OR2_PGO_NAMES})
+elseif(ANDROID_ABI STREQUAL "armeabi-v7a" AND EXISTS "${OR2_PGO_DATA}")
+    set(OR2_PGO_FLAGS "-fprofile-use=${OR2_PGO_DATA}" ${OR2_PGO_NAMES} -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${OR2_PGO_DATA}")
+endif()
+
 find_package(ZLIB REQUIRED)
 file(GLOB OR2_ENGINE_SOURCES CONFIGURE_DEPENDS "${OR2_ROOT}/src/driving/*.cpp" "${OR2_ROOT}/src/platform/*.cpp" "${OR2_ROOT}/src/system/*.cpp" "${OR2_ROOT}/src/runtime/*.cpp" "${OR2_ROOT}/src/enhancements/*.cpp")
 add_library(outrun_android_engine STATIC ${OR2_ENGINE_SOURCES} "${OR2_ROOT}/src/asset_views.cpp" "${OR2_ROOT}/src/pc_pmt.cpp" "${OR2_ROOT}/src/ports/pecompact_memory.cpp")
 target_include_directories(outrun_android_engine PUBLIC "${OR2_ROOT}/src")
 target_compile_definitions(outrun_android_engine PUBLIC OR2_X87_FAST=1 OR2_ANDROID=1 OR2_HAVE_VORBIS=1)
-target_compile_options(outrun_android_engine PRIVATE -O2 -ffp-contract=off -fno-fast-math -Wall -Wno-unused-parameter)
+target_compile_options(outrun_android_engine PRIVATE ${OR2_TUNE} ${OR2_PGO_FLAGS} -ffp-contract=off -fno-fast-math -Wall -Wno-unused-parameter)
 target_link_libraries(outrun_android_engine PUBLIC ZLIB::ZLIB or2_vorbis)
 # FFmpeg (the Bink intro / title movies): android/tools/build-ffmpeg.sh builds it into
 # build/android-dependencies/<abi>. Without it the movies are skipped (black behind the title).
@@ -78,5 +97,14 @@ if(NOT OR2_ANDROID_SOFTWARE)
     target_link_libraries(main PRIVATE GLESv3 EGL)
 endif()
 target_include_directories(main PRIVATE "${OR2_ROOT}/ps5/source")
-target_compile_options(main PRIVATE -O2 -ffp-contract=off -fno-fast-math -Wall -Wno-unused-parameter)
+target_compile_options(main PRIVATE ${OR2_TUNE} ${OR2_PGO_FLAGS} -ffp-contract=off -fno-fast-math -Wall -Wno-unused-parameter)
 target_link_libraries(main PRIVATE outrun_android_engine SDL2::SDL2 SDL2::SDL2main log android)
+# Calls inside libmain.so go straight to their function, not through its jump table.
+target_link_options(main PRIVATE -Wl,-Bsymbolic -Wl,--gc-sections)
+if(OR2_PGO_RECORD)
+    target_compile_definitions(main PRIVATE OR2_PGO_RECORD=1)
+    target_link_options(main PRIVATE -fprofile-generate)
+endif()
+# The machine-translated files are huge and mostly cold: never instrumented.
+set_source_files_properties("${OR2_ROOT}/src/platform/bulk_tr.cpp" "${OR2_ROOT}/src/platform/pc_network_tr.cpp" "${OR2_ROOT}/src/platform/race_network_cars_tr.cpp"
+    PROPERTIES COMPILE_OPTIONS "$<$<BOOL:${OR2_PGO_RECORD}>:-fno-profile-generate>")

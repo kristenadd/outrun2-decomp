@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@ namespace outrun::platform {
 // same resource-id/mode pairs that the original async loader uses, but reads
 // the retail files lazily from disk.  Generated renderer caches are separate
 // and are never treated as game resources.
+struct AssetJob;
 struct RetailAssetStore {
     std::string root;
     std::map<std::uint64_t,LoaderAssetRecord> loader_cache;
@@ -19,6 +21,10 @@ struct RetailAssetStore {
     std::uint32_t file_reads{};
     std::uint64_t bytes_read{};
     std::uint32_t cache_hits{};
+    // Port: files being read on a worker (retail_asset_request); game thread only.
+    struct Request { std::shared_ptr<AssetJob> job;std::shared_ptr<std::vector<std::uint8_t>> bytes;std::shared_ptr<std::string> error; };
+    std::map<std::string,Request> requests;
+    bool background{};
 };
 
 bool retail_asset_store_open(RetailAssetStore& store,const std::string& root,
@@ -36,6 +42,11 @@ const LoaderAssetRecord* retail_asset_lookup(RetailAssetStore& store,
 const std::vector<std::uint8_t>* retail_asset_guest_path(
     RetailAssetStore& store,const std::string& guest_path,bool inflate_sz,
     std::string* error=nullptr);
+
+// Port: starts reading guest_path on a worker thread when it is not cached (store.background) and
+// answers whether retail_asset_guest_path would return at once; always true without background
+// loads, where that call reads the file itself. A caller that does not poll simply waits there.
+bool retail_asset_request(RetailAssetStore& store,const std::string& guest_path,bool inflate_sz);
 
 bool retail_asset_read_relative(RetailAssetStore& store,const std::string& relative,
                                 std::vector<std::uint8_t>& bytes,
